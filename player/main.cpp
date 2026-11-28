@@ -816,9 +816,7 @@ int main(int argc, char** argv) {
                 ImGui::NewFrame();
                 bool full = SDL_GetWindowFlags(win) & SDL_WINDOW_FULLSCREEN;
                 if (shown && !named) named = true, post(nullptr, std::filesystem::path(path).filename().string(), -1, 2);
-                UiState us{pos, dur, now(), last_mouse, paused, ups.can_upscale(), ups.on, full, show_info, volume, info, recent,
-                           ui_scale(ImGui::GetIO().DisplaySize.x, ImGui::GetIO().DisplaySize.y, window_screen_h()),
-                           notice, s, ups.rtx};
+                UiState us{.pos = pos, .dur = dur, .now = now(), .last_mouse = last_mouse, .paused = paused, .vsr_available = ups.can_upscale(), .vsr_on = ups.on, .fullscreen = full, .show_info = show_info, .volume = volume, .info = info, .recent = recent, .scale = ui_scale(ImGui::GetIO().DisplaySize.x, ImGui::GetIO().DisplaySize.y, window_screen_h()), .notice = notice, .vsr_factor = s, .vsr_rtx = ups.rtx};
                 us.settings_open = settings_open;
                 us.settings = cfg;
                 us.settings.upscaler = ups.current();

@@ -1142,7 +1142,7 @@ int ui_selftest() {
         for (ImVec2 size : {ImVec2{1920, 1080}, ImVec2{3840, 2160}, ImVec2{320, 180}})
             for (double dur : {600.0, 0.0}) {  // normal and unknown-duration video
                 io.DisplaySize = size;
-                UiState st{12, dur, 5, 4.5, false, true, true, false, true, 0.8f, "info", {"/v/a.mkv"}};
+                UiState st{.pos = 12, .dur = dur, .now = 5, .last_mouse = 4.5, .paused = false, .vsr_available = true, .vsr_on = true, .fullscreen = false, .show_info = true, .volume = 0.8f, .info = "info", .recent = {"/v/a.mkv"}};
                 st.scale = size.y > 1080 ? 2.5f : 1;  // 2160/1080 = 2; 2.5 is the clamp's top
                 st.notice = {ICON_VOLUME, "Volume 80%", .4f, st.now, 1};
                 frames(st);
@@ -1160,7 +1160,7 @@ int ui_selftest() {
             }
         // a click on the middle of the seek bar seeks there on release
         io.DisplaySize = {1920, 1080};
-        UiState st{12, 600, 50, 50, false, true, true, false, false, 0.8f, "", {}};
+        UiState st{.pos = 12, .dur = 600, .now = 50, .last_mouse = 50, .paused = false, .vsr_available = true, .vsr_on = true, .fullscreen = false, .show_info = false, .volume = 0.8f};
         io.AddMousePosEvent(960, 1080 - 14 - 24);
         frames(st, 3, .1);  // fade in
         st.now += .3;
@@ -1203,7 +1203,7 @@ int ui_selftest() {
                     for (bool avail : {true, false}) {
                         const float scale = size.y > 1080 ? 2.5f : 1;
                         io.DisplaySize = size;
-                        UiState cs{12, 600, 70, 70, false, avail, avail, false, false, 0.8f, "", {}};
+                        UiState cs{.pos = 12, .dur = 600, .now = 70, .last_mouse = 70, .paused = false, .vsr_available = avail, .vsr_on = avail, .fullscreen = false, .show_info = false, .volume = 0.8f};
                         cs.scale = scale, cs.settings_open = true, cs.build = "build 7 (abc1234)";
                         cs.screens.assign(mons.begin(), mons.begin() + n);
                         cs.playing_on = n ? (int)n - 1 : -1;
@@ -1218,7 +1218,7 @@ int ui_selftest() {
                         check(w && w->Pos.y >= 0 && w->Pos.y + w->Size.y <= size.y - (14 + 48) * scale + .5f);
                     }
             io.DisplaySize = {1920, 1080};
-            UiState cs{12, 600, 80, 80, false, true, true, false, false, 0.8f, "", {}};
+            UiState cs{.pos = 12, .dur = 600, .now = 80, .last_mouse = 80, .paused = false, .vsr_available = true, .vsr_on = true, .fullscreen = false, .show_info = false, .volume = 0.8f};
             cs.settings_open = true, cs.screens = mons, cs.build = "build 7 (abc1234)";
             frames(cs, 2, .1);
             ImGuiWindow* w = ImGui::FindWindowByName("settings");
@@ -1252,7 +1252,7 @@ int ui_selftest() {
                     for (int state = 0; state < 4; state++) {
                         if (tab != 1 && state) continue;
                         io.DisplaySize = size;
-                        UiState cs{12, 600, 90, 90, false, true, true, false, false, 0.8f, "", {}};
+                        UiState cs{.pos = 12, .dur = 600, .now = 90, .last_mouse = 90, .paused = false, .vsr_available = true, .vsr_on = true, .fullscreen = false, .show_info = false, .volume = 0.8f};
                         cs.scale = size.y > 1080 ? 2.5f : 1, cs.settings_open = true, cs.settings.settings_tab = tab;
                         cs.now_unix = 1795300100;
                         cs.training.known = state > 0;  // 0: no training.json yet
@@ -1266,7 +1266,7 @@ int ui_selftest() {
                         check(w && w->Pos.y + w->Size.y <= size.y - (14 + 48) * cs.scale + .5f);
                     }
             io.DisplaySize = {1920, 1080};
-            UiState cs{12, 600, 95, 95, false, true, true, false, false, 0.8f, "", {}};
+            UiState cs{.pos = 12, .dur = 600, .now = 95, .last_mouse = 95, .paused = false, .vsr_available = true, .vsr_on = true, .fullscreen = false, .show_info = false, .volume = 0.8f};
             cs.settings_open = true;
             frames(cs, 2, .1);
             if (ImGuiWindow* w = ImGui::FindWindowByName("settings")) {
@@ -1293,7 +1293,7 @@ int ui_selftest() {
             };
             auto kind = [](const UiState& s, size_t i) { return engine_buttons(s).at(i).kind; };
             using V = std::vector<std::string>;
-            UiState none{12, 600, 90, 90, false, true, true, false, false, 0.8f, "", {}};
+            UiState none{.pos = 12, .dur = 600, .now = 90, .last_mouse = 90, .paused = false, .vsr_available = true, .vsr_on = true, .fullscreen = false, .show_info = false, .volume = 0.8f};
             check(labels(none) == (V{"Download (89 MB)", "Faster: full TensorRT (1.8 GB)", "Choose folder..."}));
             check(kind(none, 0) == UiAction::DownloadTrtRtx && kind(none, 1) == UiAction::DownloadTensorRT &&
                   kind(none, 2) == UiAction::ChooseTensorRTFolder);
@@ -1334,7 +1334,7 @@ int ui_selftest() {
         {
             io.DisplaySize = {1920, 1080};
             std::vector<Cue> cues = {{10, 14, "Hello there"}};
-            UiState cs{12, 600, 90, 90, true, true, true, false, false, 0.8f, "", {}};
+            UiState cs{.pos = 12, .dur = 600, .now = 90, .last_mouse = 90, .paused = true, .vsr_available = true, .vsr_on = true, .fullscreen = false, .show_info = false, .volume = 0.8f};
             cs.settings.captions = true, cs.cues = &cues, cs.cue_pos = 12, cs.video_w = 1920, cs.video_h = 800;
             cs.caption_names = {"English (SDH)"}, cs.caption_track = 0;
             frames(cs, 3, .2);  // paused: the bar shows
@@ -1384,7 +1384,7 @@ int ui_selftest() {
             };
             using V = std::vector<std::string>;
             std::vector<UiState> states;
-            UiState idle{12, 600, 90, 90, false, true, true, false, false, 0.8f, "", {}};
+            UiState idle{.pos = 12, .dur = 600, .now = 90, .last_mouse = 90, .paused = false, .vsr_available = true, .vsr_on = true, .fullscreen = false, .show_info = false, .volume = 0.8f};
             idle.settings.train_videos = "D:\\Torrent", idle.training.video_count = 159;
             // no add-on yet, a folder chosen: Start (it downloads the add-on first)
             check(labels(idle) == (V{"Choose videos folder...", "Start"}));
