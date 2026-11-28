@@ -50,6 +50,7 @@
 #include "keepup.h"
 #include "selftest.h"
 #include "cmdline.h"
+#include "job.h"
 #include "update.h"
 #ifdef HAVE_RTX_VSR
 #include "rtx_vsr.h"
@@ -557,9 +558,12 @@ int main(int argc, char** argv) {
             if (!frames_shown) return;  // quit before the first frame: pos is still 0, keep the saved spot
             save_positions(positions_file(), positions_add(load_positions(positions_file()), video_path, pos));
         };
-        std::function<void()> stop_downloads;  // set below, once the downloads exist
+        // the work that runs on threads of its own: the add-on downloads (the Training add-on's then starts the run it
+        // was for), the export, the count of the videos to train on, the update's download
+        Job addon_job, rtx_job, tr_job, ex_job, count_job, upd_job;
+        Job* const jobs[] = {&addon_job, &rtx_job, &tr_job, &ex_job, &count_job, &upd_job};
         auto restart_with = [&](std::vector<std::string> args, const std::string& video) {
-            if (stop_downloads) stop_downloads();  // cancelled (partial files deleted), not cut off by the restart
+            for (Job* j : jobs) j->stop();  // cancelled (partial files deleted), not cut off by the restart
             vsr.save_cache();  // _execv skips destructors: TensorRT for RTX's compiled kernels, for the next start
             if (cfg.remember_position) save_position();
             if (volume_unsaved) save_settings(settings_file(), saved);
@@ -625,33 +629,9 @@ int main(int argc, char** argv) {
                 },
                 nullptr, win, nullptr, false);
         };
-        // the TensorRT add-on download runs on its own thread; the card shows its progress
-        std::thread addon_thread;
-        std::atomic<bool> addon_running{false}, addon_done{false}, addon_cancel{false};
-        std::atomic<uint64_t> addon_got{0};
-        bool addon_ok = false;
-        std::string addon_error;
-        auto stop_addon = [&] {
-            if (addon_thread.joinable()) addon_cancel = true, addon_thread.join();
-        };
-        // the TensorRT for RTX add-on download, the same way
-        std::thread rtx_thread;
-        std::atomic<bool> rtx_running{false}, rtx_done{false}, rtx_cancel{false};
-        std::atomic<uint64_t> rtx_got{0};
-        bool rtx_dl_ok = false;
-        std::string rtx_dl_error;
-        auto stop_rtx = [&] {
-            if (rtx_thread.joinable()) rtx_cancel = true, rtx_thread.join();
-        };
-        // Training from the player: the Training add-on's download (then the start it was for), the export, and a
-        // count of the videos in the chosen folder each run on a thread of their own
-        std::thread tr_thread, ex_thread, count_thread;
-        std::atomic<bool> tr_running{false}, tr_done{false}, tr_cancel{false}, ex_running{false}, ex_done{false};
-        std::atomic<uint64_t> tr_got{0};
         std::atomic<int> video_count{-1};
-        std::atomic<bool> count_cancel{false};
-        bool tr_ok = false, ex_ok = false, tr_alive = false, tr_current = false;
-        std::string tr_error, ex_error, training_error;
+        bool tr_alive = false, tr_current = false;
+        std::string training_error;
         StartMode tr_mode = StartMode::New;
         int tr_addon = training_addon_installed();
         bool tr_ckpt = has_checkpoint(), tr_best = has_best();
@@ -660,20 +640,21 @@ int main(int argc, char** argv) {
             return cudaGetDeviceCount(&n) == cudaSuccess && n > 0;
         }();
         auto count_videos = [&](const std::string& dir) {
-            if (count_thread.joinable()) count_cancel = true, count_thread.join();
-            video_count = -1, count_cancel = false;
-            count_thread = std::thread([&video_count, &count_cancel, dir] {
+            count_job.stop();
+            video_count = -1;
+            count_job.start([&video_count, dir](Job& j) {
                 static const char* exts[] = {".mp4", ".mkv", ".webm", ".mov", ".avi", ".m4v", ".ts"};  // train.py's
                 int n = 0;
                 std::error_code ec;
                 for (auto it = std::filesystem::recursive_directory_iterator(
                          std::filesystem::u8path(dir), std::filesystem::directory_options::skip_permission_denied, ec);
-                     !ec && !count_cancel && it != std::filesystem::recursive_directory_iterator(); it.increment(ec)) {
+                     !ec && !j.cancelled() && it != std::filesystem::recursive_directory_iterator(); it.increment(ec)) {
                     std::string x = it->path().extension().string();
                     for (auto& c : x) c = (char)tolower((unsigned char)c);
                     for (const char* e : exts) n += x == e;
                 }
-                if (!count_cancel) video_count = n;
+                if (!j.cancelled()) video_count = n;
+                return true;
             });
         };
         if (!cfg.train_videos.empty()) count_videos(cfg.train_videos);
@@ -692,11 +673,6 @@ int main(int argc, char** argv) {
                     SDL_PushEvent(&ev);
                 },
                 nullptr, win, nullptr, false);
-        };
-        auto stop_training_threads = [&] {
-            if (tr_thread.joinable()) tr_cancel = true, tr_thread.join();
-            if (ex_thread.joinable()) ex_thread.join();  // an export takes seconds; its model would be half written
-            if (count_thread.joinable()) count_cancel = true, count_thread.join();
         };
         SDL_SetWindowTitle(win, std::filesystem::path(path).filename().string().c_str());
         if (start_at >= 0) seek(start_position(start_at, dur));  // reopened after a settings change
@@ -758,23 +734,15 @@ int main(int argc, char** argv) {
         // Updates, installed copies only: at most one check a day on its own thread (state shared, so the thread may
         // outlive a quick exit), then "Update now" in About downloads the signed installer and runs it.
         auto upd = std::make_shared<UpdateCheck>();
-        std::thread upd_check, upd_dl;
-        std::atomic<bool> upd_running{false}, upd_done{false}, upd_cancel{false};
-        std::atomic<uint64_t> upd_got{0}, upd_total{0};
-        std::string upd_path, upd_error;
-        bool upd_ok = false, upd_checking = false;
+        std::thread upd_check;
+        std::string upd_path;
+        bool upd_checking = false;
         const int my_build = build_number(OPEN_PLAYER_BUILD);
         if (installed_copy() && my_build > 0 &&
             due_for_check((long long)time(nullptr), saved.last_update_check, saved.check_updates)) {
             upd_checking = true;
             upd_check = std::thread([upd, my_build] { check_for_update(*upd, my_build); });
         }
-        stop_downloads = [&] {
-            stop_addon();
-            stop_rtx();
-            stop_training_threads();
-            if (upd_dl.joinable()) upd_cancel = true, upd_dl.join();
-        };
 
         while (running) {
             if (upd_checking && upd->done) {
@@ -785,42 +753,37 @@ int main(int argc, char** argv) {
                     post(ICON_SPARKLES, "Update available: build " + std::to_string(upd->info.build) + " (Settings)", -1, 4);
                 else if (!upd->error.empty()) fprintf(stderr, "update check: %s\n", upd->error.c_str());
             }
-            if (upd_done) {  // the installer is downloaded and checked: run it, the player closes
-                upd_dl.join(), upd_running = false, upd_done = false;
-                if (!upd_ok) post(ICON_X, "Update failed: " + upd_error, -1, 4);
+            if (upd_job.finished()) {  // the installer is downloaded and checked: run it, the player closes
+                if (!upd_job.ok) post(ICON_X, "Update failed: " + upd_job.error, -1, 4);
                 else if (save_prefs(), fprintf(stderr, "updating to build %d\n", upd->info.build), run_installer(upd_path, upd->info.sha256))
                     running = false;
                 else post(ICON_X, "Update failed: couldn't start the installer", -1, 4);
             }
-            if (upd_running && settings_open) dirty = true;
             if (cfg.remember_position && !paused && now() - position_saved_at >= 10) save_position();
             if (volume_unsaved && now() - volume_saved_at >= 1)
                 save_settings(settings_file(), saved), volume_unsaved = false, volume_saved_at = now();
-            if (addon_done) {  // the add-on download finished: load it by reopening, or say what went wrong
-                addon_thread.join(), addon_running = false, addon_done = false;
-                if (addon_ok) reopen("TensorRT installed: reopening...", true);
-                else if (!addon_cancel) post(ICON_X, "TensorRT: " + addon_error, -1, 4);
+            // an add-on arrived: load it by reopening, or say what went wrong (a cancel needs no word)
+            if (addon_job.finished()) {
+                if (addon_job.ok) reopen("TensorRT installed: reopening...", true);
+                else if (!addon_job.cancelled()) post(ICON_X, "TensorRT: " + addon_job.error, -1, 4);
             }
-            if (addon_running && settings_open) dirty = true;  // the progress bar moves
-            if (rtx_done) {
-                rtx_thread.join(), rtx_running = false, rtx_done = false;
-                if (rtx_dl_ok && !rtx_cancel) reopen("TensorRT for RTX installed: reopening...", true);
-                else if (!rtx_cancel) post(ICON_X, "TensorRT for RTX: " + rtx_dl_error, -1, 4);
+            if (rtx_job.finished()) {
+                if (rtx_job.ok && !rtx_job.cancelled()) reopen("TensorRT for RTX installed: reopening...", true);
+                else if (!rtx_job.cancelled()) post(ICON_X, "TensorRT for RTX: " + rtx_job.error, -1, 4);
             }
-            if (rtx_running && settings_open) dirty = true;
-            if (tr_done) {  // the Training add-on arrived (or didn't): start the run it was downloaded for
-                tr_thread.join(), tr_running = false, tr_done = false, tr_addon = training_addon_installed();
-                if (tr_ok) start_own_training(tr_mode);
-                else if (!tr_cancel) training_error = "Training add-on: " + tr_error;
+            if (tr_job.finished()) {  // the Training add-on: start the run it was downloaded for
+                tr_addon = training_addon_installed();
+                if (tr_job.ok) start_own_training(tr_mode);
+                else if (!tr_job.cancelled()) training_error = "Training add-on: " + tr_job.error;
             }
-            if (tr_running && settings_open) dirty = true;
-            if (ex_done) {  // the export finished: load the new Pixel Flow by reopening
-                ex_thread.join(), ex_running = false, ex_done = false;
-                if (!ex_ok) training_error = ex_error;
+            count_job.finished();
+            if (ex_job.finished()) {  // the export: load the new Pixel Flow by reopening
+                if (!ex_job.ok) training_error = ex_job.error;
                 else if (engine == Engine::None)
                     post(ICON_SPARKLES, "Pixel Flow is ready; it also needs TensorRT for RTX: Settings > Upscaling > Download", -1, 6);
                 else reopen("Loading your Pixel Flow...", true);
             }
+            for (Job* j : jobs) dirty |= j->running() && settings_open;  // its progress moves
             if (!pending_restart.empty() && now() >= restart_at) {
                 restart_with(pending_restart, video_path);  // returns only if it failed
                 pending_restart.clear();
@@ -1020,10 +983,9 @@ int main(int argc, char** argv) {
                     tr_alive = have_run && process_alive(run.pid, training_python());
                     tr_current = have_run && own && status_current(training, run.started);
                     if (have_run && !tr_alive) {  // it has ended: how?
-                        if (tr_current && training.state == "finished" && !ex_running) {  // export it: Pixel Flow just works
-                            ex_running = true, ex_done = false;
-                            ex_thread = std::thread([&] { ex_ok = export_and_install(ex_error), ex_done = true; });
-                        } else if (!(tr_current && (training.state == "stopped" || training.state == "failed" ||
+                        if (tr_current && training.state == "finished" && !ex_job.running())  // export it: Pixel Flow just works
+                            ex_job.start([](Job& j) { return export_and_install(j.error); });
+                        else if (!(tr_current && (training.state == "stopped" || training.state == "failed" ||
                                                      training.state == "finished")))
                             training_error = "Training stopped unexpectedly; see " + train_log();
                         clear_run();
@@ -1037,34 +999,30 @@ int main(int argc, char** argv) {
                 us.cues = &cue_copy, us.cue_pos = pos, us.video_w = w, us.video_h = h;
                 us.caption_names = cap_names, us.caption_track = cap_track, us.caption_forced = cap_forced;
                 us.train_video_count = video_count, us.training_addon = tr_addon, us.training_error = training_error;
-                us.training_addon_progress = tr_running ? (float)((double)tr_got / download_size(TRAINING_ADDON)) : -1;
+                us.training_addon_progress = tr_job.running() ? tr_job.fraction() : -1;
                 us.training_own = training_known && own_run(training), us.training_log = train_log();
-                us.has_checkpoint = tr_ckpt, us.has_best = tr_best, us.exporting = ex_running, us.gpu_ok = gpu_ok;
+                us.has_checkpoint = tr_ckpt, us.has_best = tr_best, us.exporting = ex_job.running(), us.gpu_ok = gpu_ok;
                 us.training_alive = tr_alive, us.training_current = tr_current;
                 if (upd_checking) us.update_status = "Checking for updates...";
-                else if (upd_running) {
+                else if (upd_job.running()) {
                     us.update_status = "Downloading build " + std::to_string(upd->info.build) + "...";
-                    us.update_progress = upd_total ? (float)((double)upd_got / upd_total) : 0;
+                    us.update_progress = upd_job.fraction();
                 } else if (upd->available)
                     us.update_status = "Update available: build " + std::to_string(upd->info.build),
                     us.update_build = upd->info.build;
                 else if (!installed_copy()) us.update_status = "Updates: only for installed copies";
                 else if (upd->done && !upd->error.empty()) us.update_status = "Last check: " + upd->error;
                 us.trt_status = engine_line(engine, trt_line(trt_from, trt_ver, trt_why), rtx_ver, rtx_why);
-                if (rtx_running) {
-                    us.rtx_progress = (float)((double)rtx_got / download_size(TRT_RTX_ADDON));
-                    us.trt_status = rtx_got >= download_size(TRT_RTX_ADDON) ? std::string("Checking and unpacking TensorRT for RTX...")
-                                                              : "Downloading TensorRT for RTX from NVIDIA: " +
-                                                                    std::to_string(rtx_got / (1 << 20)) + " of " +
-                                                                    std::to_string(download_size(TRT_RTX_ADDON) >> 20) + " MB";
-                }
-                if (addon_running) {
-                    us.addon_progress = (float)((double)addon_got / download_size(TENSORRT_ADDON));
-                    us.trt_status = addon_got >= download_size(TENSORRT_ADDON)  // then the 2 GB hash and the unpacking
-                                        ? std::string("Checking and unpacking TensorRT...")
-                                        : "Downloading TensorRT from NVIDIA: " + std::to_string(addon_got / (1 << 20)) +
-                                              " of " + std::to_string(download_size(TENSORRT_ADDON) >> 20) + " MB";
-                }
+                for (auto [job, addon, progress] : {std::tuple{&rtx_job, &TRT_RTX_ADDON, &us.rtx_progress},
+                                                    std::tuple{&addon_job, &TENSORRT_ADDON, &us.addon_progress}})
+                    if (job->running()) {
+                        *progress = job->fraction();
+                        us.trt_status = job->got() >= download_size(*addon)  // then the hash and the unpacking
+                                            ? std::string("Checking and unpacking ") + addon->name + "..."
+                                            : std::string("Downloading ") + addon->name + " from NVIDIA: " +
+                                                  std::to_string(job->got() >> 20) + " of " +
+                                                  std::to_string(download_size(*addon) >> 20) + " MB";
+                    }
                 if (logging) us.log_path = log_file();
                 auto acts = draw_ui(us);
                 if (full && ui_controls_hidden() && !ui_has_keyboard()) ImGui::SetMouseCursor(ImGuiMouseCursor_None);  // the SDL3 backend hides the OS cursor at its next NewFrame
@@ -1105,27 +1063,13 @@ int main(int argc, char** argv) {
                     case UiAction::SetHideAfter: saved.hide_after = cfg.hide_after = (int)a.value, save_prefs(); break;
                     case UiAction::SetInfoAtStart: saved.info_at_start = cfg.info_at_start = a.value != 0, save_prefs(); break;
                     case UiAction::DownloadTensorRT:
-                        if (addon_running) break;
-                        stop_addon();
-                        addon_running = true, addon_done = false, addon_cancel = false, addon_got = 0;
-                        addon_thread = std::thread([&] {
-                            addon_ok = install_addon(TENSORRT_ADDON, [&](uint64_t got, uint64_t) { addon_got = got; },
-                                                              addon_cancel, addon_error);
-                            addon_done = true;
-                        });
+                        addon_job.start([](Job& j) { return install_addon(TENSORRT_ADDON, j.reporter(), j.cancelled(), j.error); });
                         break;
-                    case UiAction::CancelTensorRT: addon_cancel = true; break;
+                    case UiAction::CancelTensorRT: addon_job.cancel(); break;
                     case UiAction::DownloadTrtRtx:
-                        if (rtx_running) break;
-                        stop_rtx();
-                        rtx_running = true, rtx_done = false, rtx_cancel = false, rtx_got = 0;
-                        rtx_thread = std::thread([&] {
-                            rtx_dl_ok = install_addon(TRT_RTX_ADDON, [&](uint64_t got, uint64_t) { rtx_got = got; }, rtx_cancel,
-                                                              rtx_dl_error);
-                            rtx_done = true;
-                        });
+                        rtx_job.start([](Job& j) { return install_addon(TRT_RTX_ADDON, j.reporter(), j.cancelled(), j.error); });
                         break;
-                    case UiAction::CancelTrtRtx: rtx_cancel = true; break;
+                    case UiAction::CancelTrtRtx: rtx_job.cancel(); break;
                     case UiAction::RemoveTrtRtx:
                     {
                         const bool in_use = engine == Engine::Rtx && rtx_from_addon();
@@ -1146,36 +1090,25 @@ int main(int argc, char** argv) {
                         saved.remember_position = cfg.remember_position = a.value != 0, save_prefs();
                         break;
                     case UiAction::InstallUpdate:
-                        if (upd_running || !upd->available) break;
-                        upd_running = true, upd_done = false, upd_cancel = false, upd_got = 0;
-                        upd_dl = std::thread([&] {
-                            upd_ok = download_update(*upd, [&](uint64_t g, uint64_t t) { upd_got = g, upd_total = t; },
-                                                     upd_cancel, upd_path, upd_error);
-                            upd_done = true;
-                        });
+                        if (upd->available)
+                            upd_job.start([&](Job& j) { return download_update(*upd, j.reporter(), j.cancelled(), upd_path, j.error); });
                         break;
                     case UiAction::ChooseTrainVideos: show_train_folder_dialog(); break;
                     case UiAction::StartTraining: {
-                        if (tr_running || tr_alive || cfg.train_videos.empty()) break;
+                        if (tr_job.running() || tr_alive || cfg.train_videos.empty()) break;
                         tr_mode = has_checkpoint() ? StartMode::Resume : StartMode::New;
                         if (training_addon_installed() == 1) {
                             start_own_training(tr_mode);
                             break;
                         }
-                        tr_running = true, tr_done = false, tr_cancel = false, tr_got = 0, training_error.clear();
-                        tr_thread = std::thread([&] {
-                            tr_ok = install_addon(TRAINING_ADDON, [&](uint64_t got, uint64_t) { tr_got = got; }, tr_cancel,
-                                                           tr_error);
-                            tr_done = true;
-                        });
+                        training_error.clear();
+                        tr_job.start([](Job& j) { return install_addon(TRAINING_ADDON, j.reporter(), j.cancelled(), j.error); });
                         break;
                     }
-                    case UiAction::CancelTrainingAddon: tr_cancel = true; break;
+                    case UiAction::CancelTrainingAddon: tr_job.cancel(); break;
                     case UiAction::StopTraining: request_stop(); break;
                     case UiAction::UseModel:
-                        if (ex_running) break;
-                        ex_running = true, ex_done = false, training_error.clear();
-                        ex_thread = std::thread([&] { ex_ok = export_and_install(ex_error), ex_done = true; });
+                        if (ex_job.start([](Job& j) { return export_and_install(j.error); })) training_error.clear();
                         break;
                     case UiAction::StartOver: {
                         const SDL_MessageBoxButtonData btns[] = {
@@ -1191,7 +1124,7 @@ int main(int argc, char** argv) {
                         break;
                     }
                     case UiAction::RemoveTrainingAddon:
-                        remove_addon(TRAINING_ADDON, training_alive() || ex_running);
+                        remove_addon(TRAINING_ADDON, training_alive() || ex_job.running());
                         tr_addon = training_addon_installed();
                         break;
                     case UiAction::RemoveTensorRT:
@@ -1281,10 +1214,8 @@ int main(int argc, char** argv) {
             }
         }
         if (cfg.remember_position) save_position();
-        stop_addon();  // a download in progress is cancelled (its partial file is deleted)
-        stop_rtx();
-        stop_training_threads();  // the training run itself keeps going: it's a process of its own
-        if (upd_dl.joinable()) upd_cancel = true, upd_dl.join();
+        // a download in progress is cancelled (its partial file deleted); the training run itself keeps going
+        for (Job* j : jobs) j->stop();
         if (upd_check.joinable()) upd_check.detach();  // owns its shared state; may still be waiting on the network
         if (volume_unsaved) save_settings(settings_file(), saved);
         drop_ahead();
