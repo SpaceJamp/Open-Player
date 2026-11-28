@@ -121,9 +121,10 @@ bool unpack_pin(const Pin& pin, const fs::path& file, const fs::path& stage, std
     return false;
 }
 
-static std::string gb(uint64_t bytes) {
+std::string size_text(uint64_t bytes) {
     char b[32];
-    snprintf(b, sizeof b, bytes >= (1ull << 30) ? "%.1f GB" : "%.0f MB", bytes >= (1ull << 30) ? bytes / 1073741824.0 : bytes / 1048576.0);
+    if (bytes < (1ull << 30)) snprintf(b, sizeof b, "%.0f MB", bytes / 1048576.0);
+    else snprintf(b, sizeof b, "%.1f GB", bytes / 1073741824.0);
     return b;
 }
 
@@ -143,7 +144,7 @@ bool install_addon(const Addon& a, const std::function<void(uint64_t, uint64_t)>
     uint64_t largest = 0;
     for (auto& p : a.pins) largest = std::max(largest, p.size);
     const uint64_t need = (a.unpacked_size + largest) / 10 * 11;
-    if (fs::space(base, ec).available < need && !ec) return error = "needs " + gb(need) + " of free disk space", false;
+    if (fs::space(base, ec).available < need && !ec) return error = "needs " + size_text(need) + " of free disk space", false;
     fs::remove_all(stage, ec), fs::remove_all(dl, ec);
     if (!fs::create_directories(stage, ec) || !fs::create_directories(dl, ec)) return fail("can't create " + stage.u8string());
     const uint64_t total = download_size(a);
@@ -243,6 +244,8 @@ static std::string slurp(const fs::path& p) {
 
 int addon_selftest() {
     int fails = 0;
+    check(size_text(TRT_RTX_ADDON.pins[0].size) == "89 MB" && size_text(TENSORRT_ADDON.pins[0].size) == "1.8 GB" &&
+          size_text(1ull << 30) == "1.0 GB" && size_text(0) == "0 MB");
     for (const Addon* a : {&TENSORRT_ADDON, &TRT_RTX_ADDON})
         for (auto& p : a->pins) check(std::string(p.url).rfind("https://pypi.nvidia.com/", 0) == 0 && std::string(p.sha256).size() == 64);
 #ifdef _WIN32

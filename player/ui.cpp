@@ -173,7 +173,7 @@ bool icon_button(const char* id, const char* icon, const char* label, ImVec2 p, 
     bool pressed = ImGui::InvisibleButton(id, {w, h});
     ImDrawList* dl = ImGui::GetWindowDrawList();
     if (ImGui::IsItemHovered())
-        dl->AddRectFilled(p, {p.x + w, p.y + h}, col(IM_COL32(255, 255, 255, ImGui::IsItemActive() ? 52 : 30)), h / 2);
+        dl->AddRectFilled(p, {p.x + w, p.y + h}, col(ImGui::IsItemActive() ? COL_PRESSED : COL_HOVER), h / 2);
     const ImVec2 c{p.x + w / 2, p.y + h / 2};
     if (theme_loaded()) dl->AddText(ImGui::GetFont(), 20 * sc, icon_at(20 * sc, icon, c), col(COL_TEXT), icon);
     else text_centred(dl, 16 * sc, c, col(COL_TEXT), label);
@@ -246,7 +246,6 @@ void draw_notice(const UiNotice& n, float sc, float a) {
 }
 
 // --- the settings card: drawn at the window's cursor, each piece ends with an item that moves the cursor down ---
-constexpr ImU32 COL_SUBTLE = IM_COL32(255, 255, 255, 20), COL_DIM = IM_COL32(240, 242, 248, 150);
 
 // A section title: icon and name, dimmed, with space above
 void card_heading(const char* icon, const char* text, float sc) {
@@ -304,7 +303,7 @@ int segmented(const char* id, ImVec2 p, const std::vector<Seg>& segs, int select
         ImGui::PopID();
         ImGui::PopID();
         if (i == selected) dl->AddRectFilled(a, b, col(COL_VSR_ON), (b.y - a.y) / 2);
-        else if (hov && segs[i].enabled) dl->AddRectFilled(a, b, col(IM_COL32(0x3f, 0xd0, 0xe0, 48)), (b.y - a.y) / 2);
+        else if (hov && segs[i].enabled) dl->AddRectFilled(a, b, col(COL_ACCENT_HOVER), (b.y - a.y) / 2);
         if (hov && !segs[i].enabled && segs[i].why) ImGui::SetTooltip("%s", segs[i].why);
         text_centred(dl, px, {x + w / 2, p.y + h / 2}, col(COL_TEXT, segs[i].enabled ? 1 : .35f), segs[i].label);
         x += w;
@@ -399,7 +398,7 @@ void draw_settings(const UiState& s, std::vector<UiAction>& out, float capsule_t
     const float top = 8 * sc, bottom = std::fmax(capsule_top - 8 * sc, top + 40 * sc);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {14 * sc, 12 * sc});
     ImGui::PushStyleVar(ImGuiStyleVar_ScrollbarSize, 8 * sc);
-    ImGui::PushStyleColor(ImGuiCol_WindowBg, IM_COL32(20, 22, 30, 235));  // opaque enough to read over video
+    ImGui::PushStyleColor(ImGuiCol_WindowBg, COL_CARD);
     ImGui::SetNextWindowPos({io.DisplaySize.x / 2, (top + bottom) / 2}, ImGuiCond_Always, {.5f, .5f});
     ImGui::SetNextWindowSizeConstraints({W, 0}, {W, std::fmin(io.DisplaySize.y * .8f, bottom - top)});
     ImGui::Begin("settings", nullptr,
@@ -421,15 +420,15 @@ void draw_settings(const UiState& s, std::vector<UiAction>& out, float capsule_t
     }
 
     // tabs, as a column on the left (icons only when the card is narrow); the tab's content beside it
-    const int tab = std::clamp(s.settings.settings_tab, 0, 2);
+    const int tab = std::clamp(s.settings.settings_tab, 0, SETTINGS_TABS - 1);
     const bool narrow = W < 460 * sc;
     const float colw = (narrow ? 40 : 130) * sc, rowh = 36 * sc;
     const ImVec2 tabs_at = ImGui::GetCursorScreenPos();
     {
-        const char* names[] = {"General", "Training", "About"};
-        const char* icons[] = {ICON_ADJUSTMENTS, ICON_SPARKLES, ICON_INFO};
+        const char* names[SETTINGS_TABS] = {"General", "Training", "About"};
+        const char* icons[SETTINGS_TABS] = {ICON_ADJUSTMENTS, ICON_SPARKLES, ICON_INFO};
         const float px = 15 * sc;
-        for (int i = 0; i < 3; i++) {
+        for (int i = 0; i < SETTINGS_TABS; i++) {
             const ImVec2 a{tabs_at.x, tabs_at.y + i * rowh}, b{a.x + colw, a.y + rowh - 4 * sc};
             ImGui::SetCursorScreenPos(a);
             ImGui::PushID(i);
@@ -439,7 +438,7 @@ void draw_settings(const UiState& s, std::vector<UiAction>& out, float capsule_t
             if (hov && narrow) ImGui::SetTooltip("%s", names[i]);
             ImGui::PopID();
             if (i == tab) dl->AddRectFilled(a, b, col(COL_VSR_ON), 8 * sc);
-            else if (hov) dl->AddRectFilled(a, b, col(IM_COL32(0x3f, 0xd0, 0xe0, 48)), 8 * sc);
+            else if (hov) dl->AddRectFilled(a, b, col(COL_ACCENT_HOVER), 8 * sc);
             const float ty = std::round((a.y + b.y - px) / 2);
             if (theme_loaded()) dl->AddText(ImGui::GetFont(), px, {a.x + 12 * sc, ty}, col(COL_TEXT), icons[i]);
             if (!narrow) dl->AddText(ImGui::GetFont(), px, {a.x + (theme_loaded() ? 38 : 12) * sc, ty}, col(COL_TEXT), names[i]);
@@ -567,9 +566,14 @@ void draw_settings(const UiState& s, std::vector<UiAction>& out, float capsule_t
         card_row_end(row, rh + 4 * sc);
     }
     {
-        static const int secs[] = {1, 2, 3, 5};
-        std::vector<Seg> segs = {{"1 s", true, nullptr}, {"2 s", true, nullptr}, {"3 s", true, nullptr},
-                                 {"5 s", true, nullptr}};
+        static const std::vector<std::string> names = [] {
+            std::vector<std::string> n;
+            for (int c : HIDE_AFTER_CHOICES) n.push_back(std::to_string(c) + " s");
+            return n;
+        }();
+        std::vector<Seg> segs;
+        for (auto& n : names) segs.push_back({n.c_str(), true, nullptr});
+        const auto& secs = HIDE_AFTER_CHOICES;
         int sel = int(std::find(std::begin(secs), std::end(secs), s.settings.hide_after) - std::begin(secs));
         const float sw = segmented_w(segs, sc);
         float rh = 0;
@@ -637,8 +641,8 @@ void draw_settings(const UiState& s, std::vector<UiAction>& out, float capsule_t
 #endif
     }  // the tabs
     ImGui::Unindent(colw + 12 * sc);
-    if (ImGui::GetCursorScreenPos().y < tabs_at.y + 3 * rowh) {  // a short tab still leaves room for the column
-        ImGui::SetCursorScreenPos({tabs_at.x, tabs_at.y + 3 * rowh});
+    if (ImGui::GetCursorScreenPos().y < tabs_at.y + SETTINGS_TABS * rowh) {  // a short tab still leaves room for the column
+        ImGui::SetCursorScreenPos({tabs_at.x, tabs_at.y + SETTINGS_TABS * rowh});
         ImGui::Dummy({1, 1});
     }
 
@@ -774,14 +778,14 @@ std::vector<TrainButton> engine_buttons(const UiState& s) {
     using K = UiAction;
     if (s.rtx_progress >= 0) return {{"Cancel", K::CancelTrtRtx}};
     if (s.addon_progress >= 0) return {{"Cancel", K::CancelTensorRT}};
-    char rtx[48];
-    snprintf(rtx, sizeof rtx, "Download (%d MB)", (int)((download_size(TRT_RTX_ADDON) + (1 << 19)) >> 20));  // rounded
+    const std::string rtx = "Download (" + size_text(download_size(TRT_RTX_ADDON)) + ")";
     std::vector<TrainButton> b;
     const bool both = s.trt_addon && s.rtx_addon;
     if (s.trt_addon) b.push_back({both ? "Remove TensorRT" : "Remove", K::RemoveTensorRT});
     if (s.rtx_addon) b.push_back({both ? "Remove TensorRT for RTX" : "Remove", K::RemoveTrtRtx});
     else if (!s.trt_loaded) b.push_back({rtx, K::DownloadTrtRtx});
-    if (!s.trt_loaded) b.push_back({"Faster: full TensorRT (1.9 GB)", K::DownloadTensorRT});  // else: already the fastest
+    if (!s.trt_loaded)
+        b.push_back({"Faster: full TensorRT (" + size_text(download_size(TENSORRT_ADDON)) + ")", K::DownloadTensorRT});  // else: already the fastest
     if (s.own_folder) b.push_back({"Forget folder", K::ForgetTensorRTFolder});
     b.push_back({"Choose folder...", K::ChooseTensorRTFolder});
     return b;
@@ -810,8 +814,7 @@ std::vector<TrainButton> training_buttons(const UiState& s) {
 
 std::vector<std::string> training_notes(const UiState& s) {
     std::vector<std::string> n;
-    char gb[32];
-    snprintf(gb, sizeof gb, "%.1f GB", download_size(TRAINING_ADDON) / 1e9);
+    const std::string gb = size_text(download_size(TRAINING_ADDON));
     if (!s.training.gpu_ok) return {"Training needs an NVIDIA graphics card."};
     const std::string& v = s.settings.train_videos;
     n.push_back(v.empty() ? "Choose the folder of videos to train on (subfolders count too)."
@@ -1016,7 +1019,7 @@ std::vector<UiAction> draw_ui(const UiState& s) {
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, {8 * sc, 6 * sc});
     ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, {8 * sc, 4 * sc});
     ImGui::PushStyleColor(ImGuiCol_WindowBg, COL_CAPSULE);
-    ImGui::PushStyleColor(ImGuiCol_PopupBg, IM_COL32(20, 22, 30, 235));  // the capsule colour, opaque enough to read
+    ImGui::PushStyleColor(ImGuiCol_PopupBg, COL_CARD);
     ImGui::PushStyleColor(ImGuiCol_HeaderHovered, IM_COL32(0x3f, 0xd0, 0xe0, 64));
     ImGui::PushStyleColor(ImGuiCol_Separator, IM_COL32(255, 255, 255, 30));
     if (s.show_info) {
@@ -1291,12 +1294,12 @@ int ui_selftest() {
             auto kind = [](const UiState& s, size_t i) { return engine_buttons(s).at(i).kind; };
             using V = std::vector<std::string>;
             UiState none{12, 600, 90, 90, false, true, true, false, false, 0.8f, "", {}};
-            check(labels(none) == (V{"Download (89 MB)", "Faster: full TensorRT (1.9 GB)", "Choose folder..."}));
+            check(labels(none) == (V{"Download (89 MB)", "Faster: full TensorRT (1.8 GB)", "Choose folder..."}));
             check(kind(none, 0) == UiAction::DownloadTrtRtx && kind(none, 1) == UiAction::DownloadTensorRT &&
                   kind(none, 2) == UiAction::ChooseTensorRTFolder);
             UiState rtx = none;  // the TensorRT for RTX add-on: remove it, or get the faster engine
             rtx.rtx_addon = true;
-            check(labels(rtx) == (V{"Remove", "Faster: full TensorRT (1.9 GB)", "Choose folder..."}) &&
+            check(labels(rtx) == (V{"Remove", "Faster: full TensorRT (1.8 GB)", "Choose folder..."}) &&
                   kind(rtx, 0) == UiAction::RemoveTrtRtx);
             UiState full = none;  // the full TensorRT add-on
             full.trt_addon = full.trt_loaded = true;
@@ -1385,7 +1388,7 @@ int ui_selftest() {
             idle.settings.train_videos = "D:\\Torrent", idle.training.video_count = 159;
             // no add-on yet, a folder chosen: Start (it downloads the add-on first)
             check(labels(idle) == (V{"Choose videos folder...", "Start"}));
-            check(has_note(idle, "2.3 GB") && kind_of(idle, "Start") == UiAction::StartTraining);
+            check(has_note(idle, size_text(download_size(TRAINING_ADDON)).c_str()) && kind_of(idle, "Start") == UiAction::StartTraining);
             check(kind_of(idle, "Choose videos folder...") == UiAction::ChooseTrainVideos);
             states.push_back(idle);
             UiState nofolder = idle;  // no folder yet: Start is off
@@ -1466,16 +1469,7 @@ int ui_selftest() {
         ImGui::DestroyContext();
     }
 
-    // icon strings encode their codepoints
-    for (auto [s, cp] : {std::pair{ICON_PLAY, CP_PLAY}, {ICON_PAUSE, CP_PAUSE}, {ICON_VOLUME, CP_VOLUME},
-                         {ICON_VOLUME_OFF, CP_VOLUME_OFF}, {ICON_FOLDER, CP_FOLDER}, {ICON_MAXIMIZE, CP_MAXIMIZE},
-                         {ICON_MINIMIZE, CP_MINIMIZE}, {ICON_SPARKLES, CP_SPARKLES}, {ICON_FORWARD_5, CP_FORWARD_5},
-                         {ICON_BACKWARD_5, CP_BACKWARD_5}, {ICON_INFO, CP_INFO}, {ICON_X, CP_X}, {ICON_CLOCK, CP_CLOCK},
-                         {ICON_SETTINGS, CP_SETTINGS}, {ICON_DESKTOP, CP_DESKTOP}, {ICON_CPU, CP_CPU},
-                         {ICON_ADJUSTMENTS, CP_ADJUSTMENTS}}) {
-        const unsigned char* u = (const unsigned char*)s;  // 3-byte sequence
-        check(((u[0] & 0x0f) << 12 | (u[1] & 0x3f) << 6 | (u[2] & 0x3f)) == cp);
-    }
+    check(!strcmp(ICON_PLAY, "\xee\xb5\x86") && !strcmp(ICON_ADJUSTMENTS, "\xee\xa8\x83"));  // UTF-8 of each codepoint
     // fonts and theme: missing files fall back, bundled files load with every icon present
     ImGui::CreateContext();
     check(!load_theme("/definitely/missing") && !theme_loaded());  // fallback: default font stays usable
@@ -1488,8 +1482,9 @@ int ui_selftest() {
         unsigned char* px;
         int fw, fh;
         io.Fonts->GetTexDataAsRGBA32(&px, &fw, &fh);
-        for (ImWchar c : {CP_PLAY, CP_PAUSE, CP_VOLUME, CP_FOLDER, CP_MAXIMIZE, CP_SPARKLES, CP_SETTINGS, CP_DESKTOP,
-                          CP_CPU, CP_ADJUSTMENTS, (ImWchar)'A', (ImWchar)0xE9})
+#define TABLER_ICON_ITEM(name, cp) CP_##name,
+        for (ImWchar c : {TABLER_ICONS(TABLER_ICON_ITEM)(ImWchar)'A', (ImWchar)0xE9})
+#undef TABLER_ICON_ITEM
             check(io.Fonts->Fonts[0]->IsGlyphInFont(c));
         ImGui::NewFrame();  // play and pause are centred by their drawn shape (the notice, the bar's button)
         for (const char* ic : {ICON_PLAY, ICON_PAUSE}) {

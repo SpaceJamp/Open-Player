@@ -41,6 +41,8 @@ extern const Addon TENSORRT_ADDON;  // NVIDIA's TensorRT 11.5 runtime (pypi.nvid
 extern const Addon TRT_RTX_ADDON;   // NVIDIA's public TensorRT for RTX runtime: Pixel Flow's engine without TensorRT
 
 uint64_t download_size(const Addon& a);
+std::string size_text(uint64_t bytes);  // as Windows' Explorer says it: "89 MB", "1.8 GB"
+
 bool addon_installed(const Addon& a);  // every required file is there
 // Download (progress: bytes so far of download_size), check, unpack, swap in. false + error on failure or cancel.
 bool install_addon(const Addon& a, const std::function<void(uint64_t, uint64_t)>& progress,

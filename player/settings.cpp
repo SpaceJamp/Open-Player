@@ -45,7 +45,7 @@ Settings settings_parse(const std::string& text) {
         else if (k == "check_updates") flag(s.check_updates);
         else if (k == "remember_position") flag(s.remember_position);
         else if (k == "settings_tab") {
-            if (v == "0" || v == "1" || v == "2") s.settings_tab = v[0] - '0';
+            if (v.size() == 1 && v[0] >= '0' && v[0] < '0' + SETTINGS_TABS) s.settings_tab = v[0] - '0';
         }
         else if (k == "last_update_check") {
             char* end = nullptr;
@@ -57,7 +57,8 @@ Settings settings_parse(const std::string& text) {
             float f = strtof(v.c_str(), &end);
             if (!v.empty() && *end == 0 && f >= 0 && f <= 2) s.volume = f;
         } else if (k == "hide_after") {
-            if (v == "1" || v == "2" || v == "3" || v == "5") s.hide_after = v[0] - '0';
+            for (int choice : HIDE_AFTER_CHOICES)
+                if (v == std::to_string(choice)) s.hide_after = choice;
         }
     }
     return s;

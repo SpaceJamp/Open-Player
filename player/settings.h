@@ -6,6 +6,9 @@
 
 enum class Upscaler { Rtx, PixelFlow, Off };
 
+inline constexpr int HIDE_AFTER_CHOICES[] = {1, 2, 3, 5};  // seconds
+inline constexpr int SETTINGS_TABS = 3;  // General, Training, About
+
 struct Settings {
     Upscaler upscaler = Upscaler::Rtx;  // NVIDIA RTX where available; Pixel Flow otherwise
     bool cpu_decode = false;
@@ -13,7 +16,7 @@ struct Settings {
     bool start_fullscreen = false;
     bool remember_volume = true;
     float volume = 1;    // 0..2
-    int hide_after = 2;  // seconds the controls stay after the mouse stops: 1, 2, 3 or 5
+    int hide_after = 2;  // seconds the controls stay after the mouse stops: one of HIDE_AFTER_CHOICES
     bool info_at_start = false;
     std::string rtx_folder;  // the user's own TensorRT for RTX (1.8) folder; empty: the add-on
     std::string trt_folder;  // the user's own TensorRT 11.x folder; empty: the add-on or next to the program
