@@ -284,6 +284,12 @@ int settings_selftest() {
     int fails = 0;
 
     Settings d = settings_parse("");
+    {
+        Settings t;
+        t.trt_folder = "C:/Users/Zo\xc3\xab/op-zo\xc3\xab/TensorRT-11.7";
+        check(settings_parse(settings_format(t)).trt_folder == t.trt_folder);
+        check(settings_parse("trt_folder=a\nb\n").trt_folder == "a");
+    }
     check(d.upscaler == Upscaler::Rtx && d.hide_after == 2 && d.remember_volume && !d.cpu_decode && d.volume == 1);
     // a hand-edited file: CRLF, spaces around '=', out-of-range values, unknown keys and junk are ignored
     Settings s = settings_parse("upscaler=pixelflow\r\ndecoder = cpu\nhide_after=999\nvolume=7\nbogus=1\n\x01\x02\n"

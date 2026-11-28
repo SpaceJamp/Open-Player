@@ -76,8 +76,7 @@ static std::vector<ScreenInfo> list_screens(std::vector<SDL_DisplayID>* ids = nu
     return out;
 }
 
-static int check(const char* model, TrtFrom trt_from, const std::string& trt_ver, const std::string& trt_why,
-                 Engine engine, int rtx_minor) {
+static int check(const char* model, const EngineProbe& probe) {
     printf("Open Player %s\nLog: %s\n", OPEN_PLAYER_BUILD, log_file().c_str());
     int fails = 0;
     auto line = [&](const char* verdict, const char* what, const std::string& detail) {
@@ -133,8 +132,7 @@ static int check(const char* model, TrtFrom trt_from, const std::string& trt_ver
         SDL_Quit();
     } else line("FAIL", "SDL", SDL_GetError());
 
-    std::string tl = trt_line(trt_from, trt_ver, trt_why).substr(10);  // without "TensorRT: "
-    line(trt_from != TrtFrom::None ? "PASS" : "WARN", "TensorRT", tl);
+    line(probe.trt_from != TrtFrom::None ? "PASS" : "WARN", "TensorRT", probe.trt_desc());
 #ifdef HAVE_RTX_VSR
     bool rtx = RtxVsr::selftest() == 0;
     line(rtx ? "PASS" : "WARN", "RTX VSR", rtx ? "NVIDIA RTX Video Super Resolution works"
@@ -145,8 +143,8 @@ static int check(const char* model, TrtFrom trt_from, const std::string& trt_ver
     printf("INFO  %s\nINFO  %s\n", rtx_vsr_line(true, rtx).c_str(), driver_line().c_str());
     // no model is normal: nobody gets one, everyone trains their own Pixel Flow
     if (!std::filesystem::exists(model)) line("INFO", "Model", std::string(model) + " not found: train your own Pixel Flow");
-    else if (engine == Engine::None) line("WARN", "Model", std::string(model) + ": needs TensorRT for RTX to run");
-    else line(Vsr::selftest(model, engine, rtx_minor) == 0 ? "PASS" : "FAIL", "Model", model);
+    else if (probe.engine == Engine::None) line("WARN", "Model", std::string(model) + ": needs TensorRT for RTX to run");
+    else line(Vsr::selftest(model, probe.engine, probe.rtx_minor) == 0 ? "PASS" : "FAIL", "Model", model);
     printf(fails ? "%d problem(s) found\n" : "all good\n", fails);
     return fails ? 1 : 0;
 }
@@ -205,25 +203,16 @@ int main(int argc, char** argv) {
         if (found_model.empty() && installed_copy() && !model_given)  // not the current folder's: where it belongs
             model = (found_model = where[0].u8string()).c_str();
     }
-    // TensorRT, for Pixel Flow: loaded now from known folders only, so the player runs without it
-    std::string trt_ver, trt_why;
     // "Remove" while in use leaves an add-on for this start, before anything loads it
     for (const Addon* a : {&TENSORRT_ADDON, &TRT_RTX_ADDON, &TRAINING_ADDON}) finish_pending_removal(*a);
-    TrtFrom trt_from = load_tensorrt(saved.trt_folder, trt_ver, trt_why);
-    // TensorRT for RTX: Pixel Flow's engine when the full TensorRT isn't there (its DLL is big: loaded only then)
-    std::string rtx_ver, rtx_why = "not needed: the full TensorRT is there";
-    int rtx_minor = -1;
-    const bool force_rtx = args.engine == "rtx", force_full = args.engine == "full";
-    const bool rtx_ok = (trt_from == TrtFrom::None || force_rtx) && !force_full &&
-                        load_trt_rtx(saved.rtx_folder, rtx_ver, rtx_minor, rtx_why);
-    const Engine engine = force_rtx ? (rtx_ok ? Engine::Rtx : Engine::None)
-                                    : choose_engine(trt_from != TrtFrom::None, rtx_ok && !force_full);
-    fprintf(stderr, "%s\n", engine_line(engine, trt_line(trt_from, trt_ver, trt_why), rtx_ver, rtx_why).c_str());
+    // Pixel Flow's engine: loaded now from known folders only, so the player runs without it
+    const EngineProbe probe = probe_engine(saved.trt_folder, saved.rtx_folder, args.engine);
+    fprintf(stderr, "%s\n", probe.engine_line().c_str());
     if (selftest)
-        return engine == Engine::None ? fprintf(stderr, "no Pixel Flow engine: %s; TensorRT for RTX: %s\n",
-                                                trt_line(trt_from, trt_ver, trt_why).c_str(), rtx_why.c_str()), 1
-                                      : Vsr::selftest(model, engine, rtx_minor);
-    if (checking) return check(model, trt_from, trt_ver, trt_why, engine, rtx_minor);
+        return probe.engine == Engine::None ? fprintf(stderr, "no Pixel Flow engine: %s; TensorRT for RTX: %s\n",
+                                                      probe.trt_line().c_str(), probe.rtx_why.c_str()), 1
+                                            : Vsr::selftest(model, probe.engine, probe.rtx_minor);
+    if (checking) return check(model, probe);
     // open-player.log, for playback only (a --check must not push the last crash's log out to .old.log): everything
     // below that goes to stderr is also saved, with the libraries' own messages
     // shortcut: a chain of reopens can grow the log past the 5 MB cap (counted per process); fine while reopens are few
@@ -238,8 +227,8 @@ int main(int argc, char** argv) {
         atexit(stop_log);
         fprintf(stderr, "Open Player %s\n", OPEN_PLAYER_BUILD);
     } else fprintf(stderr, "log: can't write %s, running without a log file\n", log_file().c_str());
-    fprintf(stderr, "%s%s\n%s\n", engine_line(engine, trt_line(trt_from, trt_ver, trt_why), rtx_ver, rtx_why).c_str(),
-            engine == Engine::None ? (" (TensorRT for RTX: " + rtx_why + ")").c_str() : "", driver_line().c_str());
+    fprintf(stderr, "%s%s\n%s\n", probe.engine_line().c_str(),
+            probe.engine == Engine::None ? (" (TensorRT for RTX: " + probe.rtx_why + ")").c_str() : "", driver_line().c_str());
     // double-clicked with no video: ask for one, like the Open button (cancel quits)
     struct Pick {
         std::string file;
@@ -347,7 +336,7 @@ int main(int argc, char** argv) {
         // Pixel Flow: needs your own trained model and TensorRT. Nobody gets a model with the player.
         Vsr vsr;
         bool model_there = std::filesystem::exists(std::filesystem::u8path(model));
-        bool have_pxf = worth_it && model_there && engine != Engine::None && vsr.open(model, nw, nh, st, engine, rtx_minor);
+        bool have_pxf = worth_it && model_there && probe.engine != Engine::None && vsr.open(model, nw, nh, st, probe.engine, probe.rtx_minor);
         bool shrink = have_pxf && (nw != w || nh != h);
         __half* full = nullptr;  // full-size RGB frame, when it gets shrunk before the network
         if (shrink) cudaMalloc(&full, 3ull * w * h * 2);
@@ -355,7 +344,7 @@ int main(int argc, char** argv) {
             fprintf(stderr, "VSR off: the video (%dx%d) already fills the screen (%dx%d)\n", w, h, screen_w, screen_h);
         else if (!have_pxf)
             fprintf(stderr, "Pixel Flow: %s\n", !model_there ? "no model (vsr.onnx): train your own to use it"
-                                                : engine == Engine::None ? "needs TensorRT for RTX (Settings > Upscaling)"
+                                                : probe.engine == Engine::None ? "needs TensorRT for RTX (Settings > Upscaling)"
                                                                            : "couldn't load the model");
         int s = have_pxf ? vsr.scale() : worth_it ? ms : 1;
         // NVIDIA RTX VSR goes first on Windows, and whenever Pixel Flow can't run; Pixel Flow when chosen, and on Linux.
@@ -510,7 +499,7 @@ int main(int argc, char** argv) {
                 if (!rtx_ok) why = "NVIDIA RTX isn't available on this GPU or driver";
             } else if (u == Upscaler::PixelFlow && !have_pxf) {
                 why = !model_there                ? "Pixel Flow needs your own trained model (vsr.onnx)"
-                      : engine == Engine::None ? "Pixel Flow needs TensorRT for RTX: Download in Settings > Upscaling"
+                      : probe.engine == Engine::None ? "Pixel Flow needs TensorRT for RTX: Download in Settings > Upscaling"
                                                   : "Pixel Flow: the model couldn't be loaded (see the log)";
 #ifdef HAVE_RTX_VSR
                 if (!rtx_tried) rtx_tried = true, rtx_ok = rtx.open(w, h, nw * s, nh * s, st);  // the fallback
@@ -779,7 +768,7 @@ int main(int argc, char** argv) {
             count_job.finished();
             if (ex_job.finished()) {  // the export: load the new Pixel Flow by reopening
                 if (!ex_job.ok) training_error = ex_job.error;
-                else if (engine == Engine::None)
+                else if (probe.engine == Engine::None)
                     post(ICON_SPARKLES, "Pixel Flow is ready; it also needs TensorRT for RTX: Settings > Upscaling > Download", -1, 6);
                 else reopen("Loading your Pixel Flow...", true);
             }
@@ -814,7 +803,7 @@ int main(int argc, char** argv) {
                                 if (rtx_dir.empty() && std::filesystem::exists(d / rtx_dll_name(m), ec) &&
                                     std::filesystem::exists(d / rtx_parser_name(m), ec))
                                     rtx_dir = d.u8string();
-                        if (!rtx_dir.empty() && trt_from != TrtFrom::None) {
+                        if (!rtx_dir.empty() && probe.trt_from != TrtFrom::None) {
                             post(ICON_X, "The full TensorRT is loaded and goes first: remove it to use TensorRT for RTX", -1, 4);
                             continue;
                         }
@@ -956,17 +945,17 @@ int main(int argc, char** argv) {
                 us.vsr_available = have_vsr || us.rtx_available;
                 us.pxf_available = have_pxf;
                 us.pxf_why = !model_there ? "No Pixel Flow model: train your own (vsr.onnx)"
-                             : engine == Engine::None ? "Needs TensorRT for RTX: Download in Settings > Upscaling"
+                             : probe.engine == Engine::None ? "Needs TensorRT for RTX: Download in Settings > Upscaling"
                                                          : "The model couldn't be loaded (see the log)";
                 us.nvdec_available = media.nvdec() || cfg.cpu_decode;  // CPU chosen: NVDEC wasn't even tried
                 if (!worth_it) us.vsr_unavailable = "the video already fills the screen";
                 else if (!have_pxf && !us.rtx_available)
                     us.vsr_unavailable = "NVIDIA RTX VSR isn't available here, and " + us.pxf_why;
                 us.build = OPEN_PLAYER_BUILD;
-                us.versions = {engine_line(engine, trt_line(trt_from, trt_ver, trt_why), rtx_ver, rtx_why),
-                               trt_line(trt_from, trt_ver, trt_why), rtx_vsr_line(rtx_tried, rtx_ok), driver_line()};
-                us.trt_addon = trt_from == TrtFrom::AddOn, us.trt_loaded = trt_from != TrtFrom::None;
-                us.own_folder = trt_from == TrtFrom::UserFolder || (engine == Engine::Rtx && !saved.rtx_folder.empty() && !rtx_from_addon());
+                us.versions = {probe.engine_line(),
+                               probe.trt_line(), rtx_vsr_line(rtx_tried, rtx_ok), driver_line()};
+                us.trt_addon = probe.trt_from == TrtFrom::AddOn, us.trt_loaded = probe.trt_from != TrtFrom::None;
+                us.own_folder = probe.trt_from == TrtFrom::UserFolder || (probe.engine == Engine::Rtx && !saved.rtx_folder.empty() && !rtx_from_addon());
                 us.rtx_addon = addon_installed(TRT_RTX_ADDON);
                 if (now() - training_read_at >= 1) {  // training.json, once a second
                     training_read_at = now();
@@ -1012,7 +1001,7 @@ int main(int argc, char** argv) {
                     us.update_build = upd->info.build;
                 else if (!installed_copy()) us.update_status = "Updates: only for installed copies";
                 else if (upd->done && !upd->error.empty()) us.update_status = "Last check: " + upd->error;
-                us.trt_status = engine_line(engine, trt_line(trt_from, trt_ver, trt_why), rtx_ver, rtx_why);
+                us.trt_status = probe.engine_line();
                 for (auto [job, addon, progress] : {std::tuple{&rtx_job, &TRT_RTX_ADDON, &us.rtx_progress},
                                                     std::tuple{&addon_job, &TENSORRT_ADDON, &us.addon_progress}})
                     if (job->running()) {
@@ -1072,7 +1061,7 @@ int main(int argc, char** argv) {
                     case UiAction::CancelTrtRtx: rtx_job.cancel(); break;
                     case UiAction::RemoveTrtRtx:
                     {
-                        const bool in_use = engine == Engine::Rtx && rtx_from_addon();
+                        const bool in_use = probe.engine == Engine::Rtx && rtx_from_addon();
                         remove_addon(TRT_RTX_ADDON, in_use);  // in use: removed when the player reopens
                         if (in_use) reopen("Removing TensorRT for RTX...", true);
                     }
@@ -1128,7 +1117,7 @@ int main(int argc, char** argv) {
                         tr_addon = training_addon_installed();
                         break;
                     case UiAction::RemoveTensorRT:
-                        remove_addon(TENSORRT_ADDON, trt_from == TrtFrom::AddOn);  // in use: removed when the player reopens
+                        remove_addon(TENSORRT_ADDON, probe.trt_from == TrtFrom::AddOn);  // in use: removed when the player reopens
                         if (saved.trt_folder.empty()) reopen("Removing TensorRT...", true);
                         break;
                     }
@@ -1200,7 +1189,7 @@ int main(int argc, char** argv) {
                            disp.gpu_name(), disp.zero_copy() ? "zero-copy" : "CPU copy", media.decode_desc().c_str(),
                            w, h, media.fps(), screen_w, screen_h,
                            SDL_GetDisplayForWindow(win) == screen_id ? "true" : "false", vsr_desc.c_str(),
-                           trt_from == TrtFrom::None ? "none" : trt_ver.c_str());
+                           probe.trt_from == TrtFrom::None ? "none" : probe.trt_version.c_str());
                     info_done = true;
                 }
                 if (stats) {

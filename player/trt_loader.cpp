@@ -10,8 +10,6 @@
 #include <filesystem>
 #include <vector>
 
-#include "settings.h"
-#include "ui.h"
 
 #ifdef _WIN32
 #include <windows.h>
@@ -25,21 +23,28 @@
 
 namespace fs = std::filesystem;
 
-std::vector<std::string> tensorrt_candidates(const std::string& user_folder, const std::string& addon,
-                                             const std::string& exe) {
-    std::vector<std::string> out;
-    for (const auto& d : {user_folder, addon, exe})
-        if (!d.empty()) out.push_back(d);
-    return out;
+std::string EngineProbe::trt_desc() const {
+    if (trt_from == TrtFrom::None)
+        return (trt_why.empty() ? std::string("not installed") : trt_why) + " (Pixel Flow needs the TensorRT add-on)";
+    const char* where = trt_from == TrtFrom::AddOn ? "add-on" : trt_from == TrtFrom::UserFolder ? "your folder"
+                                                                                               : "next to the program";
+    return trt_version + " (" + where + ")";
 }
 
-std::string trt_line(TrtFrom from, const std::string& version, const std::string& why_not) {
-    if (from == TrtFrom::None)
-        return "TensorRT: " + (why_not.empty() ? std::string("not installed") : why_not) +
-               " (Pixel Flow needs the TensorRT add-on)";
-    const char* where = from == TrtFrom::AddOn ? "add-on" : from == TrtFrom::UserFolder ? "your folder"
-                                                                                         : "next to the program";
-    return "TensorRT: " + version + " (" + where + ")";
+std::string EngineProbe::engine_line() const {
+    if (engine == Engine::Full) return "Pixel Flow engine: TensorRT " + trt_desc();
+    if (engine == Engine::Rtx) return "Pixel Flow engine: TensorRT for RTX " + rtx_version;
+    return "Pixel Flow engine: none (download TensorRT for RTX in Settings > Upscaling)";
+}
+
+EngineProbe probe_engine(const std::string& trt_folder, const std::string& rtx_folder, const std::string& force) {
+    EngineProbe p;
+    const bool force_rtx = force == "rtx", force_full = force == "full";
+    if (!force_rtx) p.trt_from = load_tensorrt(trt_folder, p.trt_version, p.trt_why);
+    const bool rtx_ok = p.trt_from == TrtFrom::None && !force_full &&
+                        load_trt_rtx(rtx_folder, p.rtx_version, p.rtx_minor, p.rtx_why);
+    p.engine = choose_engine(p.trt_from != TrtFrom::None, rtx_ok);
+    return p;
 }
 
 static std::string dotted(int v) {  // major*10000 + minor*100 + patch
@@ -209,38 +214,25 @@ std::string engine_cache_name(const std::string& onnx, int w, int h, Engine e, i
 #endif
 }
 
-std::string engine_line(Engine e, const std::string& full_line, const std::string& rtx_version, const std::string& rtx_why) {
-    (void)rtx_why;
-    if (e == Engine::Full) return "Pixel Flow engine: TensorRT " + full_line.substr(full_line.find(':') + 2);
-    if (e == Engine::Rtx) return "Pixel Flow engine: TensorRT for RTX " + rtx_version;
-    return "Pixel Flow engine: none (download TensorRT for RTX in Settings > Upscaling)";
-}
 
 int trt_loader_selftest() {
     int fails = 0;
 
-    check(tensorrt_candidates("D:/my trt", "C:/a", "C:/b") == (std::vector<std::string>{"D:/my trt", "C:/a", "C:/b"}));
-    check(tensorrt_candidates("", "C:/a", "C:/b") == (std::vector<std::string>{"C:/a", "C:/b"}));
-    check(trt_line(TrtFrom::AddOn, "11.5.0", "") == "TensorRT: 11.5.0 (add-on)");
-    check(trt_line(TrtFrom::UserFolder, "11.7.1", "") == "TensorRT: 11.7.1 (your folder)");
-    check(trt_line(TrtFrom::None, "", "not installed") ==
-          "TensorRT: not installed (Pixel Flow needs the TensorRT add-on)");
-    std::string about = about_text("build 7 (abc1234)", "", {"TensorRT: 11.5.0 (add-on)", "NVIDIA driver: CUDA 13.5"});
-    check(about.find("TensorRT: 11.5.0 (add-on)\nNVIDIA driver: CUDA 13.5") != std::string::npos);
-    Settings s;
-    s.trt_folder = "C:/Users/Zo\xc3\xab/op-zo\xc3\xab/TensorRT-11.7";
-    check(settings_parse(settings_format(s)).trt_folder == s.trt_folder);
-    check(settings_parse("trt_folder=a\nb\n").trt_folder == "a");
-    check(!user_data_dir().empty() && addon_dir().find(user_data_dir()) == 0);
+    EngineProbe p;
+    p.trt_from = TrtFrom::AddOn, p.trt_version = "11.5.0", p.engine = Engine::Full;
+    check(p.trt_line() == "TensorRT: 11.5.0 (add-on)" && p.engine_line() == "Pixel Flow engine: TensorRT 11.5.0 (add-on)");
+    p.trt_from = TrtFrom::UserFolder, p.trt_version = "11.7.1";
+    check(p.trt_line() == "TensorRT: 11.7.1 (your folder)");
+    p = {};
+    p.trt_why = "not installed", p.engine = Engine::Rtx, p.rtx_version = "1.7.1";
+    check(p.trt_line() == "TensorRT: not installed (Pixel Flow needs the TensorRT add-on)" &&
+          p.engine_line() == "Pixel Flow engine: TensorRT for RTX 1.7.1");
+    p.engine = Engine::None;
+    check(p.engine_line() == "Pixel Flow engine: none (download TensorRT for RTX in Settings > Upscaling)");
 
     // the engine: the full TensorRT when it's there (faster), else TensorRT for RTX
     check(choose_engine(true, true) == Engine::Full && choose_engine(false, true) == Engine::Rtx);
     check(choose_engine(true, false) == Engine::Full && choose_engine(false, false) == Engine::None);
-    check(engine_line(Engine::Full, "TensorRT: 11.5.0 (add-on)", "", "") == "Pixel Flow engine: TensorRT 11.5.0 (add-on)");
-    check(engine_line(Engine::Rtx, "TensorRT: not installed", "1.7.1", "") ==
-          "Pixel Flow engine: TensorRT for RTX 1.7.1");
-    check(engine_line(Engine::None, "TensorRT: not installed", "", "not installed") ==
-          "Pixel Flow engine: none (download TensorRT for RTX in Settings > Upscaling)");
     check(rtx_dll_name(8) == "tensorrt_rtx_1_8.dll" && rtx_parser_name(7) == "tensorrt_onnxparser_rtx_1_7.dll");
     // an engine plan is only ever read by the engine (and version) that built it
     const std::string full = engine_cache_name("D:/m/vsr.onnx", 1920, 1080, Engine::Full, -1),

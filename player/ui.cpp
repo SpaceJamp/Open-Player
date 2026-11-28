@@ -1110,6 +1110,8 @@ int ui_selftest() {
     check(notice_alpha(4, n) == 0 && notice_alpha(5.5, n) == 1 && std::fabs(notice_alpha(6.15, n) - .5f) < 1e-3 && notice_alpha(6.4, n) == 0);
     n.shown_at = 6.2;  // a new notice replaces the fading one: full again
     check(notice_alpha(6.25, n) == 1);
+    check(about_text("build 7 (abc1234)", "", {"TensorRT: 11.5.0 (add-on)", "NVIDIA driver: CUDA 13.5"})
+              .find("TensorRT: 11.5.0 (add-on)\nNVIDIA driver: CUDA 13.5") != std::string::npos);
     check(vsr_badge_text(true, true, false, 2) == "PXF 2x" && vsr_badge_text(true, true, true, 2) == "RTX 2x" &&
           vsr_badge_text(true, false, true, 2) == "VSR off" && vsr_badge_text(false, false, false, 2).empty());
     check(notice_level(0.8f) == 0.4f && notice_level(2.0f) == 1.0f && notice_level(-1) == 0);
