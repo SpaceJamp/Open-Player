@@ -1,4 +1,5 @@
 #include "settings.h"
+#include "check.h"
 
 #include <algorithm>
 #include <cctype>
@@ -318,8 +319,6 @@ double start_position(double start, double dur) {
 
 int settings_selftest() {
     int fails = 0;
-#define check(cond) \
-    if (!(cond)) printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond), fails++
 
     Settings d = settings_parse("");
     check(d.upscaler == Upscaler::Rtx && d.hide_after == 2 && d.remember_volume && !d.cpu_decode && d.volume == 1);
@@ -462,6 +461,5 @@ int settings_selftest() {
     }
     check(start_position(-3, 100) == 0 && start_position(500, 100) == 99 && start_position(42, 100) == 42 &&
           start_position(42, 0) == 42);
-#undef check
     return fails ? 1 : 0;
 }

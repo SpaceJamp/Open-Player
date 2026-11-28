@@ -40,3 +40,4 @@ private:
     std::vector<uint8_t> lr_, hr_;
 };
 #endif
+int collect_selftest();  // part of --uitest; 0 on pass

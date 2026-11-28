@@ -1,4 +1,5 @@
 #include "update.h"
+#include "check.h"
 
 #include <algorithm>
 #include <cctype>
@@ -376,8 +377,6 @@ bool verify_file_sha256(const std::string&, const std::string&) { return false; 
 
 int update_selftest() {
     int fails = 0;
-#define check(cond) \
-    if (!(cond)) printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond), fails++
 
     // a test key pair made once with OpenSSL (its private half was deleted); nothing to do with the real key
     static const unsigned char TEST_PUB[64] = {
@@ -465,6 +464,5 @@ int update_selftest() {
     check(due_for_check(100000, 0, true) && !due_for_check(100000, 100000 - 3600, true) &&
           due_for_check(100000, 100000 - 86400, true) && !due_for_check(100000, 0, false));
     check(due_for_check(100000, 200000, true));  // a clock set back doesn't block checks forever
-#undef check
     return fails ? 1 : 0;
 }

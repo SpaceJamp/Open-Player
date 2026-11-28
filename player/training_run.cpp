@@ -1,4 +1,5 @@
 #include "training_run.h"
+#include "check.h"
 
 #include <cstdio>
 #include <filesystem>
@@ -277,8 +278,6 @@ static std::string slurp(const fs::path& p) {
 
 int training_run_selftest() {
     int fails = 0;
-#define check(cond) \
-    if (!(cond)) printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond), fails++
 #ifdef _WIN32
     // a videos folder with a space, a non-ASCII letter and a trailing backslash reaches train.py exactly
     const std::string py = "C:\\Users\\Zo\xc3\xab\\AppData\\Local\\Open Player\\training\\python\\python.exe",
@@ -313,12 +312,13 @@ int training_run_selftest() {
     fs::path cfg = fs::temp_directory_path() / "op-training-run-cfg";
     std::error_code ec;
     fs::remove_all(cfg, ec);
-    _putenv_s("XDG_CONFIG_HOME", cfg.string().c_str());
-    check(fs::path(stop_file()).filename() == "training.stop" &&
-          fs::path(stop_file()).parent_path() == fs::path(training_file()).parent_path());
-    request_stop();
-    check(fs::exists(stop_file()));
-    _putenv_s("XDG_CONFIG_HOME", "");
+    {
+        ScopedEnv config_home("XDG_CONFIG_HOME", cfg.string());
+        check(fs::path(stop_file()).filename() == "training.stop" &&
+              fs::path(stop_file()).parent_path() == fs::path(training_file()).parent_path());
+        request_stop();
+        check(fs::exists(stop_file()));
+    }
     fs::remove_all(cfg, ec);
 
     // own_run: only a run whose out is the work folder's vsr.pt (any case, either slash)
@@ -357,7 +357,7 @@ int training_run_selftest() {
     check(!fs::exists(ud / "vsr.onnx.tmp") && !fs::exists(ud / "vsr.ref.tmp"));
 
     // run.txt: written, read back, cleared (in a temp data folder)
-    _putenv_s("XDG_DATA_HOME", (fs::temp_directory_path() / "op-training-run-ud").string().c_str());
+    std::optional<ScopedEnv> data_home(std::in_place, "XDG_DATA_HOME", (fs::temp_directory_path() / "op-training-run-ud").string());
     RunInfo ri{1234, 1795300000}, back;
     check(!read_run(back));
     write_run(ri);
@@ -366,11 +366,10 @@ int training_run_selftest() {
     clear_run();
     check(!read_run(back));
     fs::remove_all(fs::temp_directory_path() / "op-training-run-ud", ec);
-    _putenv_s("XDG_DATA_HOME", "");
+    data_home.reset();
     fs::remove(wk / "vsr_best.ref");
     check(!install_model(wk.u8string(), ud.u8string(), err) && slurp(ud / "vsr.onnx") == "ONNX");  // half export: refused
     fs::remove_all(tw, ec);
 #endif
-#undef check
     return fails ? 1 : 0;
 }

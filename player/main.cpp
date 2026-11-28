@@ -47,6 +47,7 @@
 #include "training_run.h"
 #include "captions.h"
 #include "keepup.h"
+#include "selftest.h"
 #include "update.h"
 #ifdef HAVE_RTX_VSR
 #include "rtx_vsr.h"
@@ -200,7 +201,7 @@ int main(int argc, char** argv) {
         else if (!strcmp(argv[i], "--selftest")) selftest = true;
         else if (!strcmp(argv[i], "--engine") && i + 1 < argc) engine_flag = argv[++i];  // developers: full|rtx
         else if (!strcmp(argv[i], "--check")) checking = true;
-        else if (!strcmp(argv[i], "--uitest")) return ui_selftest();
+        else if (!strcmp(argv[i], "--uitest")) return run_selftests();
         else if (!strcmp(argv[i], "--version")) return printf("Open Player %s\n", OPEN_PLAYER_BUILD), 0;
         else if (argv[i][0] != '-') (selftest || checking ? (model_given = true, model) : path) = argv[i];
         else return fputs(USAGE, stderr), 2;

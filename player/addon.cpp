@@ -1,4 +1,5 @@
 #include "addon.h"
+#include "check.h"
 
 #include <cstdio>
 #include <filesystem>
@@ -204,8 +205,6 @@ void write_zip(const fs::path& to, const std::vector<std::pair<std::string, std:
 
 int addon_selftest() {
     int fails = 0;
-#define check(cond) \
-    if (!(cond)) printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond), fails++
 
     check(host_in("https://pypi.nvidia.com/tensorrt-cu13-libs/x.whl", {"pypi.nvidia.com"}));
     check(!host_in("https://pypi.nvidia.com.evil.io/x", {"pypi.nvidia.com"}) &&
@@ -255,6 +254,5 @@ int addon_selftest() {
     check(!fs::exists(base / "tensorrt-rtx.new"));
     fs::remove_all(base, ec);
 #endif
-#undef check
     return fails ? 1 : 0;
 }

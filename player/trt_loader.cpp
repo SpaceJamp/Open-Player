@@ -1,4 +1,5 @@
 #include "trt_loader.h"
+#include "check.h"
 #include "rtx_backend.h"
 
 #include <cuda.h>
@@ -254,8 +255,6 @@ std::string engine_line(Engine e, const std::string& full_line, const std::strin
 
 int trt_loader_selftest() {
     int fails = 0;
-#define check(cond) \
-    if (!(cond)) printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond), fails++
 
     check(tensorrt_candidates("D:/my trt", "C:/a", "C:/b") == (std::vector<std::string>{"D:/my trt", "C:/a", "C:/b"}));
     check(tensorrt_candidates("", "C:/a", "C:/b") == (std::vector<std::string>{"C:/a", "C:/b"}));
@@ -294,12 +293,10 @@ int trt_loader_selftest() {
     check(rtx_minors().size() >= 1);  // the build machine has an SDK: the release must carry TensorRT for RTX
 #endif
     {  // nothing installed (a temp data folder): not loaded, and says why
-        _putenv_s("XDG_DATA_HOME", (fs::temp_directory_path() / "op-rtx-none").string().c_str());
+        ScopedEnv data_home("XDG_DATA_HOME", (fs::temp_directory_path() / "op-rtx-none").string());
         std::string ver, why;
         int minor = -1;
         check(!load_trt_rtx("", ver, minor, why) && !why.empty() && minor == -1);
-        _putenv_s("XDG_DATA_HOME", "");
     }
-#undef check
     return fails ? 1 : 0;
 }

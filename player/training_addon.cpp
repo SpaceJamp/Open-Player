@@ -1,4 +1,5 @@
 #include "training_addon.h"
+#include "check.h"
 
 #include <cstdio>
 #include <filesystem>
@@ -217,8 +218,6 @@ static std::string slurp(const fs::path& p) {
 
 int training_addon_selftest() {
     int fails = 0;
-#define check(cond) \
-    if (!(cond)) printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond), fails++
 
     // the pins: every one https, a 64-hex SHA-256, a size, a known kind; exactly one python and one ffmpeg
     int py = 0, ff = 0;
@@ -276,7 +275,7 @@ int training_addon_selftest() {
     // version.txt says which pins the installed add-on has (training_addon_installed reads user_data_dir())
     fs::path ud = fs::temp_directory_path() / "op-training-ud";  // ASCII: getenv hands back narrow strings
     fs::remove_all(ud, ec);
-    _putenv_s("XDG_DATA_HOME", ud.string().c_str());
+    ScopedEnv data_home("XDG_DATA_HOME", ud.string());
     check(training_addon_installed() == 0);
     fs::create_directories(fs::u8path(training_addon_dir()));
     check(training_addon_installed() == 0);  // a folder without version.txt is not an add-on
@@ -301,10 +300,8 @@ int training_addon_selftest() {
     fs::create_directories(fs::u8path(training_addon_dir()));
     remove_training_addon(false);
     check(!fs::exists(fs::u8path(training_addon_dir())));
-    _putenv_s("XDG_DATA_HOME", "");
     fs::remove_all(ud, ec);
     fs::remove_all(base, ec);
 #endif
-#undef check
     return fails ? 1 : 0;
 }

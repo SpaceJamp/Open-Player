@@ -1,4 +1,5 @@
 #include "logfile.h"
+#include "check.h"
 
 #include <atomic>
 #include <chrono>
@@ -209,8 +210,6 @@ void stop_log() {
 
 int log_selftest() {
     int fails = 0;
-#define check(cond) \
-    if (!(cond)) printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond), fails++
 
     {  // a timestamp at the start of every line, also when a line arrives in pieces
         std::string got;
@@ -262,6 +261,5 @@ int log_selftest() {
         std::filesystem::remove_all(dir);
     }
     check(std::filesystem::path(log_file()).filename() == "open-player.log");
-#undef check
     return fails ? 1 : 0;
 }

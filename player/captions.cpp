@@ -1,4 +1,5 @@
 #include "captions.h"
+#include "check.h"
 
 extern "C" {
 #include <libavcodec/avcodec.h>
@@ -322,8 +323,6 @@ void CueDecoder::feed(const AVPacket* pkt, std::vector<Cue>& out) {
 
 int captions_selftest() {
     int fails = 0;
-#define check(cond) \
-    if (!(cond)) printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond), fails++
 
     check(english("eng") && english("en") && english("ENG") && english(nullptr) && english("") && !english("ger"));
     check(track_name("SDH", true, false) == "English (SDH)");
@@ -456,6 +455,5 @@ int captions_selftest() {
     fs::create_directories(d / "folder.srt");
     check(read_sidecar((d / "folder.srt").u8string()).empty());
     fs::remove_all(d, ec);
-#undef check
     return fails ? 1 : 0;
 }
