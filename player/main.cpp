@@ -206,13 +206,12 @@ int main(int argc, char** argv) {
     }
     // TensorRT, for Pixel Flow: loaded now from known folders only, so the player runs without it
     std::string trt_ver, trt_why;
-    finish_pending_addon_removal();  // "Remove" while its DLLs were in use
-    finish_pending_training_removal();
+    // "Remove" while in use leaves an add-on for this start, before anything loads it
+    for (const Addon* a : {&TENSORRT_ADDON, &TRT_RTX_ADDON, &TRAINING_ADDON}) finish_pending_removal(*a);
     TrtFrom trt_from = load_tensorrt(saved.trt_folder, trt_ver, trt_why);
     // TensorRT for RTX: Pixel Flow's engine when the full TensorRT isn't there (its DLL is big: loaded only then)
     std::string rtx_ver, rtx_why = "not needed: the full TensorRT is there";
     int rtx_minor = -1;
-    finish_pending_rtx_removal();
     const bool force_rtx = args.engine == "rtx", force_full = args.engine == "full";
     const bool rtx_ok = (trt_from == TrtFrom::None || force_rtx) && !force_full &&
                         load_trt_rtx(saved.rtx_folder, rtx_ver, rtx_minor, rtx_why);
@@ -1005,7 +1004,7 @@ int main(int argc, char** argv) {
                                trt_line(trt_from, trt_ver, trt_why), rtx_vsr_line(rtx_tried, rtx_ok), driver_line()};
                 us.trt_addon = trt_from == TrtFrom::AddOn, us.trt_loaded = trt_from != TrtFrom::None;
                 us.own_folder = trt_from == TrtFrom::UserFolder || (engine == Engine::Rtx && !saved.rtx_folder.empty() && !rtx_from_addon());
-                us.rtx_addon = std::filesystem::exists(std::filesystem::u8path(rtx_addon_dir()) / RTX_DLL);
+                us.rtx_addon = addon_installed(TRT_RTX_ADDON);
                 if (now() - training_read_at >= 1) {  // training.json, once a second
                     training_read_at = now();
                     tr_ckpt = has_checkpoint(), tr_best = has_best();
@@ -1038,7 +1037,7 @@ int main(int argc, char** argv) {
                 us.cues = &cue_copy, us.cue_pos = pos, us.video_w = w, us.video_h = h;
                 us.caption_names = cap_names, us.caption_track = cap_track, us.caption_forced = cap_forced;
                 us.train_video_count = video_count, us.training_addon = tr_addon, us.training_error = training_error;
-                us.training_addon_progress = tr_running ? (float)((double)tr_got / training_addon_size()) : -1;
+                us.training_addon_progress = tr_running ? (float)((double)tr_got / download_size(TRAINING_ADDON)) : -1;
                 us.training_own = training_known && own_run(training), us.training_log = train_log();
                 us.has_checkpoint = tr_ckpt, us.has_best = tr_best, us.exporting = ex_running, us.gpu_ok = gpu_ok;
                 us.training_alive = tr_alive, us.training_current = tr_current;
@@ -1053,18 +1052,18 @@ int main(int argc, char** argv) {
                 else if (upd->done && !upd->error.empty()) us.update_status = "Last check: " + upd->error;
                 us.trt_status = engine_line(engine, trt_line(trt_from, trt_ver, trt_why), rtx_ver, rtx_why);
                 if (rtx_running) {
-                    us.rtx_progress = (float)((double)rtx_got / RTX_WHEEL_SIZE);
-                    us.trt_status = rtx_got >= RTX_WHEEL_SIZE ? std::string("Checking and unpacking TensorRT for RTX...")
+                    us.rtx_progress = (float)((double)rtx_got / download_size(TRT_RTX_ADDON));
+                    us.trt_status = rtx_got >= download_size(TRT_RTX_ADDON) ? std::string("Checking and unpacking TensorRT for RTX...")
                                                               : "Downloading TensorRT for RTX from NVIDIA: " +
                                                                     std::to_string(rtx_got / (1 << 20)) + " of " +
-                                                                    std::to_string(RTX_WHEEL_SIZE >> 20) + " MB";
+                                                                    std::to_string(download_size(TRT_RTX_ADDON) >> 20) + " MB";
                 }
                 if (addon_running) {
-                    us.addon_progress = (float)((double)addon_got / TRT_WHEEL_SIZE);
-                    us.trt_status = addon_got >= TRT_WHEEL_SIZE  // then the 2 GB hash and the unpacking
+                    us.addon_progress = (float)((double)addon_got / download_size(TENSORRT_ADDON));
+                    us.trt_status = addon_got >= download_size(TENSORRT_ADDON)  // then the 2 GB hash and the unpacking
                                         ? std::string("Checking and unpacking TensorRT...")
                                         : "Downloading TensorRT from NVIDIA: " + std::to_string(addon_got / (1 << 20)) +
-                                              " of " + std::to_string(TRT_WHEEL_SIZE >> 20) + " MB";
+                                              " of " + std::to_string(download_size(TENSORRT_ADDON) >> 20) + " MB";
                 }
                 if (logging) us.log_path = log_file();
                 auto acts = draw_ui(us);
@@ -1110,7 +1109,7 @@ int main(int argc, char** argv) {
                         stop_addon();
                         addon_running = true, addon_done = false, addon_cancel = false, addon_got = 0;
                         addon_thread = std::thread([&] {
-                            addon_ok = install_tensorrt_addon([&](uint64_t got, uint64_t) { addon_got = got; },
+                            addon_ok = install_addon(TENSORRT_ADDON, [&](uint64_t got, uint64_t) { addon_got = got; },
                                                               addon_cancel, addon_error);
                             addon_done = true;
                         });
@@ -1121,7 +1120,7 @@ int main(int argc, char** argv) {
                         stop_rtx();
                         rtx_running = true, rtx_done = false, rtx_cancel = false, rtx_got = 0;
                         rtx_thread = std::thread([&] {
-                            rtx_dl_ok = install_trt_rtx_addon([&](uint64_t got, uint64_t) { rtx_got = got; }, rtx_cancel,
+                            rtx_dl_ok = install_addon(TRT_RTX_ADDON, [&](uint64_t got, uint64_t) { rtx_got = got; }, rtx_cancel,
                                                               rtx_dl_error);
                             rtx_done = true;
                         });
@@ -1130,7 +1129,7 @@ int main(int argc, char** argv) {
                     case UiAction::RemoveTrtRtx:
                     {
                         const bool in_use = engine == Engine::Rtx && rtx_from_addon();
-                        remove_trt_rtx_addon(in_use);  // in use: removed when the player reopens
+                        remove_addon(TRT_RTX_ADDON, in_use);  // in use: removed when the player reopens
                         if (in_use) reopen("Removing TensorRT for RTX...", true);
                     }
                         break;
@@ -1165,7 +1164,7 @@ int main(int argc, char** argv) {
                         }
                         tr_running = true, tr_done = false, tr_cancel = false, tr_got = 0, training_error.clear();
                         tr_thread = std::thread([&] {
-                            tr_ok = install_training_addon([&](uint64_t got, uint64_t) { tr_got = got; }, tr_cancel,
+                            tr_ok = install_addon(TRAINING_ADDON, [&](uint64_t got, uint64_t) { tr_got = got; }, tr_cancel,
                                                            tr_error);
                             tr_done = true;
                         });
@@ -1192,11 +1191,11 @@ int main(int argc, char** argv) {
                         break;
                     }
                     case UiAction::RemoveTrainingAddon:
-                        remove_training_addon(training_alive() || ex_running);
+                        remove_addon(TRAINING_ADDON, training_alive() || ex_running);
                         tr_addon = training_addon_installed();
                         break;
                     case UiAction::RemoveTensorRT:
-                        remove_tensorrt_addon(trt_from == TrtFrom::AddOn);  // in use: removed when the player reopens
+                        remove_addon(TENSORRT_ADDON, trt_from == TrtFrom::AddOn);  // in use: removed when the player reopens
                         if (saved.trt_folder.empty()) reopen("Removing TensorRT...", true);
                         break;
                     }

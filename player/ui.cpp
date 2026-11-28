@@ -776,7 +776,7 @@ std::vector<TrainButton> engine_buttons(const UiState& s) {
     if (s.rtx_progress >= 0) return {{"Cancel", K::CancelTrtRtx}};
     if (s.addon_progress >= 0) return {{"Cancel", K::CancelTensorRT}};
     char rtx[48];
-    snprintf(rtx, sizeof rtx, "Download (%d MB)", (int)((RTX_WHEEL_SIZE + (1 << 19)) >> 20));  // rounded
+    snprintf(rtx, sizeof rtx, "Download (%d MB)", (int)((download_size(TRT_RTX_ADDON) + (1 << 19)) >> 20));  // rounded
     std::vector<TrainButton> b;
     const bool both = s.trt_addon && s.rtx_addon;
     if (s.trt_addon) b.push_back({both ? "Remove TensorRT" : "Remove", K::RemoveTensorRT});
@@ -812,7 +812,7 @@ std::vector<TrainButton> training_buttons(const UiState& s) {
 std::vector<std::string> training_notes(const UiState& s) {
     std::vector<std::string> n;
     char gb[32];
-    snprintf(gb, sizeof gb, "%.1f GB", training_addon_size() / 1e9);
+    snprintf(gb, sizeof gb, "%.1f GB", download_size(TRAINING_ADDON) / 1e9);
     if (!s.gpu_ok) return {"Training needs an NVIDIA graphics card."};
     const std::string& v = s.settings.train_videos;
     n.push_back(v.empty() ? "Choose the folder of videos to train on (subfolders count too)."
