@@ -129,14 +129,9 @@ std::string rtx_dll_name(int minor) { return "tensorrt_rtx_1_" + std::to_string(
 std::string rtx_parser_name(int minor) { return "tensorrt_onnxparser_rtx_1_" + std::to_string(minor) + ".dll"; }
 
 const std::vector<int>& rtx_minors() {
-    static const std::vector<int> v = {
-#ifdef HAVE_TRT_RTX_1_8
-        8,
-#endif
-#ifdef HAVE_TRT_RTX_1_7
-        7,
-#endif
-    };
+#define TRT_RTX_ITEM(m) m,
+    static const std::vector<int> v = {TRT_RTX_EACH(TRT_RTX_ITEM)};
+#undef TRT_RTX_ITEM
     return v;
 }
 

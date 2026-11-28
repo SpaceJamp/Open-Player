@@ -38,18 +38,85 @@ int Vsr::model_scale(const std::string& onnx) {
     return hdr[0];
 }
 
+namespace {
+// Pixel Flow on the full TensorRT (linked, delay-loaded): its plan cached as <onnx>.<w>x<h>[.win].engine
+class FullEngine final : public PixelFlowEngine {
+public:
+    bool open(const std::string& onnx, int w, int h, int s, bool allow_cache = true) {
+        fs::path cache = engine_cache_name(onnx, w, h, Engine::Full, -1);
+        std::error_code ec;
+        bool cached = allow_cache && fs::exists(cache) && fs::last_write_time(cache, ec) >= fs::last_write_time(onnx, ec);
+        std::vector<char> plan;
+        if (cached) {
+            plan = read_file(cache);
+        } else {
+            fprintf(stderr, "vsr: building TensorRT engine for %dx%d (first time only, can take a minute)\n", w, h);
+            std::unique_ptr<IBuilder> b(createInferBuilder(logger));
+            if (!b) return false;  // TensorRT logged why (usually a missing library)
+            // strongly typed: the fp16 ONNX decides precision, no builder precision flags needed
+#if NV_TENSORRT_MAJOR >= 11
+            uint32_t flags = 0;  // strongly typed is the only mode in 11
+#else
+            uint32_t flags = 1U << (int)NetworkDefinitionCreationFlag::kSTRONGLY_TYPED;
+#endif
+            std::unique_ptr<INetworkDefinition> net(b->createNetworkV2(flags));
+            std::unique_ptr<nvonnxparser::IParser> parser(nvonnxparser::createParser(*net, logger));
+            if (!parser->parseFromFile(onnx.c_str(), (int)ILogger::Severity::kWARNING)) return false;
+            std::unique_ptr<IBuilderConfig> cfg(b->createBuilderConfig());
+            IOptimizationProfile* prof = b->createOptimizationProfile();
+            auto fix = [&](const char* name, int H, int W) {
+                for (auto k : {OptProfileSelector::kMIN, OptProfileSelector::kOPT, OptProfileSelector::kMAX})
+                    prof->setDimensions(name, k, Dims4{1, 3, H, W});
+            };
+            fix("cur", h, w), fix("prev", h, w), fix("prev_hr", h * s, w * s);
+            cfg->addOptimizationProfile(prof);
+            std::unique_ptr<IHostMemory> m(b->buildSerializedNetwork(*net, *cfg));
+            if (!m) return false;
+            plan.assign((char*)m->data(), (char*)m->data() + m->size());
+            std::ofstream(cache, std::ios::binary).write(plan.data(), plan.size());
+        }
+        runtime_.reset(createInferRuntime(logger));
+        if (!runtime_) return false;
+        engine_.reset(runtime_->deserializeCudaEngine(plan.data(), plan.size()));
+        if (!engine_) {
+            if (!cached) return false;
+            fprintf(stderr, "vsr: cached engine is stale (TensorRT or driver changed), rebuilding\n");
+            return open(onnx, w, h, s, false);
+        }
+        ctx_.reset(engine_->createExecutionContext());
+        return ctx_ && ctx_->setInputShape("cur", Dims4{1, 3, h, w}) && ctx_->setInputShape("prev", Dims4{1, 3, h, w}) &&
+               ctx_->setInputShape("prev_hr", Dims4{1, 3, h * s, w * s});
+    }
+    bool infer(const void* cur, const void* prev, const void* prev_hr, void* out, void* stream) override {
+        ctx_->setTensorAddress("cur", const_cast<void*>(cur));
+        ctx_->setTensorAddress("prev", const_cast<void*>(prev));
+        ctx_->setTensorAddress("prev_hr", const_cast<void*>(prev_hr));
+        ctx_->setTensorAddress("hr", out);
+        return ctx_->enqueueV3((cudaStream_t)stream);
+    }
+    void save_cache() override {}  // a full TensorRT plan holds its kernels already
+
+private:
+    std::unique_ptr<IRuntime> runtime_;
+    std::unique_ptr<ICudaEngine> engine_;
+    std::unique_ptr<IExecutionContext> ctx_;
+};
+}  // namespace
+
 bool Vsr::open(const std::string& onnx, int w, int h, cudaStream_t s, Engine engine, int rtx_minor) {
-    w_ = w, h_ = h, s_ = s, scale_ = model_scale(onnx), engine_kind_ = engine, rtx_minor_ = rtx_minor;
+    w_ = w, h_ = h, s_ = s, scale_ = model_scale(onnx);
     if (scale_ <= 0) {
         fprintf(stderr, "vsr: missing %s (export.py writes it next to the .onnx)\n",
                 fs::path(onnx).replace_extension(".ref").string().c_str());
         return false;
     }
     if (engine == Engine::Rtx) {
-        rtx_ = make_rtx_engine(rtx_minor, onnx, engine_cache_name(onnx, w, h, Engine::Rtx, rtx_minor), w, h, scale_);
-        if (!rtx_) return false;
-    } else if (engine != Engine::Full || !load_or_build(onnx, true))
-        return false;
+        engine_ = make_rtx_engine(rtx_minor, onnx, engine_cache_name(onnx, w, h, Engine::Rtx, rtx_minor), w, h, scale_);
+    } else if (engine == Engine::Full) {
+        auto full = std::make_unique<FullEngine>();
+        if (full->open(onnx, w, h, scale_)) engine_ = std::move(full);
+    }
+    if (!engine_) return false;
 
     size_t n = 3ull * w * h, N = n * scale_ * scale_;
     for (int i = 0; i < 2; i++)
@@ -57,68 +124,8 @@ bool Vsr::open(const std::string& onnx, int w, int h, cudaStream_t s, Engine eng
     return cudaMalloc(&scratch_, sizeof(float)) == cudaSuccess;
 }
 
-bool Vsr::load_or_build(const std::string& onnx, bool allow_cache) {
-    int s = scale_;
-    fs::path cache = engine_cache_name(onnx, w_, h_, Engine::Full, -1);
-    std::error_code ec;
-    bool cached = allow_cache && fs::exists(cache) && fs::last_write_time(cache, ec) >= fs::last_write_time(onnx, ec);
-    std::vector<char> plan;
-    if (cached) {
-        plan = read_file(cache);
-    } else {
-        fprintf(stderr, "vsr: building TensorRT engine for %dx%d (first time only, can take a minute)\n", w_, h_);
-        std::unique_ptr<IBuilder> b(createInferBuilder(logger));
-        if (!b) return false;  // TensorRT logged why (usually a missing library)
-        // strongly typed: the fp16 ONNX decides precision, no builder precision flags needed
-#if NV_TENSORRT_MAJOR >= 11
-        uint32_t flags = 0;  // strongly typed is the only mode in 11
-#else
-        uint32_t flags = 1U << (int)NetworkDefinitionCreationFlag::kSTRONGLY_TYPED;
-#endif
-        std::unique_ptr<INetworkDefinition> net(b->createNetworkV2(flags));
-        std::unique_ptr<nvonnxparser::IParser> parser(nvonnxparser::createParser(*net, logger));
-        if (!parser->parseFromFile(onnx.c_str(), (int)ILogger::Severity::kWARNING)) return false;
-        std::unique_ptr<IBuilderConfig> cfg(b->createBuilderConfig());
-        IOptimizationProfile* prof = b->createOptimizationProfile();
-        auto fix = [&](const char* name, int H, int W) {
-            for (auto k : {OptProfileSelector::kMIN, OptProfileSelector::kOPT, OptProfileSelector::kMAX})
-                prof->setDimensions(name, k, Dims4{1, 3, H, W});
-        };
-        fix("cur", h_, w_), fix("prev", h_, w_), fix("prev_hr", h_ * s, w_ * s);
-        cfg->addOptimizationProfile(prof);
-        std::unique_ptr<IHostMemory> m(b->buildSerializedNetwork(*net, *cfg));
-        if (!m) return false;
-        plan.assign((char*)m->data(), (char*)m->data() + m->size());
-        std::ofstream(cache, std::ios::binary).write(plan.data(), plan.size());
-    }
-
-    runtime_.reset(createInferRuntime(logger));
-    if (!runtime_) return false;
-    engine_.reset(runtime_->deserializeCudaEngine(plan.data(), plan.size()));
-    if (!engine_) {
-        if (!cached) return false;
-        fprintf(stderr, "vsr: cached engine is stale (TensorRT or driver changed), rebuilding\n");
-        return load_or_build(onnx, false);
-    }
-    ctx_.reset(engine_->createExecutionContext());
-    return ctx_ && ctx_->setInputShape("cur", Dims4{1, 3, h_, w_}) && ctx_->setInputShape("prev", Dims4{1, 3, h_, w_}) &&
-           ctx_->setInputShape("prev_hr", Dims4{1, 3, h_ * s, w_ * s});
-}
-
 void Vsr::save_cache() {
-    if (rtx_) rtx_->save_cache();
-}
-
-void Vsr::infer(const __half* cur, const __half* prev, const __half* prev_hr, __half* out) {
-    if (rtx_) {
-        rtx_->infer(cur, prev, prev_hr, out, s_);
-        return;
-    }
-    ctx_->setTensorAddress("cur", (void*)cur);
-    ctx_->setTensorAddress("prev", (void*)prev);
-    ctx_->setTensorAddress("prev_hr", (void*)prev_hr);
-    ctx_->setTensorAddress("hr", out);
-    ctx_->enqueueV3(s_);
+    if (engine_) engine_->save_cache();
 }
 
 const __half* Vsr::run(bool reset) {
@@ -128,7 +135,7 @@ const __half* Vsr::run(bool reset) {
     // GPU; a CPU round trip here cost ~1.7 ms per frame, enough to miss 60 fps at 1080p -> 4K.
     if (!reset) abs_diff_sum(cur, prev, n, scratch_, s_);
     reset_state(cur, prev, prev_hr, w_, h_, scale_, reset ? nullptr : scratch_, SCENE_CUT * n, s_);
-    infer(cur, prev, prev_hr, out);
+    engine_->infer(cur, prev, prev_hr, out, s_);
     i_ ^= 1;
     return out;
 }
@@ -154,7 +161,7 @@ int Vsr::selftest(const std::string& onnx, Engine engine, int rtx_minor) {
         cudaMemcpy(dst, t.data(), count * 2, cudaMemcpyHostToDevice);
     };
     upload(v.lr_[0], cur, n), upload(v.lr_[1], prev, n), upload(v.hr_[1], prev_hr, N);
-    v.infer(v.lr_[0], v.lr_[1], v.hr_[1], v.hr_[0]);  // not run(): its scene-cut check would reset on random input
+    v.engine_->infer(v.lr_[0], v.lr_[1], v.hr_[1], v.hr_[0], st);  // not run(): its scene-cut check would reset on random input
     std::vector<__half> got(N);
     cudaMemcpyAsync(got.data(), v.hr_[0], N * 2, cudaMemcpyDeviceToHost, st);
     if (cudaStreamSynchronize(st) != cudaSuccess) return fprintf(stderr, "selftest: CUDA error\n"), 1;
