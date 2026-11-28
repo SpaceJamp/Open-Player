@@ -10,7 +10,7 @@
 
 #include "training_addon.h"
 #include "trt_loader.h"
-#include "ui.h"
+#include "cmdline.h"
 
 #ifdef _WIN32
 #include <windows.h>

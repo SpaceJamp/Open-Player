@@ -43,13 +43,6 @@ std::string screen_key(const std::vector<ScreenInfo>& screens, int i);
 // its name, else the primary, else 0.
 int match_screen(const std::vector<ScreenInfo>& screens, const std::string& key);
 
-// restart_args() for the same video, minus the flags a settings change overrides (--screen N, --no-rtx,
-// --no-vsr, --cpu-decode) and any earlier --start/--paused, plus --start <start> and --paused when paused.
-std::vector<std::string> reopen_args(const std::vector<std::string>& argv, const std::string& video, double start,
-                                     bool paused);
-// The flags that keep this run's state across a reopen without saving it: --fullscreen, then --no-vsr when
-// upscaling is off or --no-rtx when Pixel Flow runs, then --screen N when screen > 0.
-std::vector<std::string> live_flags(bool fullscreen, bool vsr_off, bool pixel_flow, int screen);
 // Where --start T lands: within [0, max(0, dur - 1)] when the length is known (dur > 0), else max(0, T).
 double start_position(double start, double dur);
 

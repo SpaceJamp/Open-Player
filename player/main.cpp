@@ -49,24 +49,11 @@
 #include "captions.h"
 #include "keepup.h"
 #include "selftest.h"
+#include "cmdline.h"
 #include "update.h"
 #ifdef HAVE_RTX_VSR
 #include "rtx_vsr.h"
 #endif
-
-static const char* USAGE =
-    "usage: open-player [video] [--model vsr.onnx] [--no-vsr] [--no-rtx] [--stats] [--screen N] [--fullscreen]\n"
-    "no video (or double-clicked): pick one in a file dialog; cancel quits\n"
-    "--no-rtx: on Windows, upscale with Pixel Flow (our model) instead of NVIDIA RTX VSR\n"
-    "--cpu-decode: decode on the CPU instead of NVDEC (upscaling stays on the GPU)\n"
-    "--start T [--paused]: start T seconds in (paused); the player reopens itself this way after a settings change\n"
-    "--collect DIR: on Windows with RTX VSR, save clips and their RTX upscale to DIR for train.py --pairs (2 GB cap)\n"
-    "--screen N: play on monitor N (1 = first; --check lists them); upscaling is planned for that monitor\n"
-    "       open-player --selftest [vsr.onnx]   compare the TensorRT engine against PyTorch\n"
-    "       open-player --check [vsr.onnx]      test each part of the setup on its own\n"
-    "--stats: print a JSON line of timings every second (the control panel's Diagnostics reads these)\n"
-    "keys:  space pause | left/right seek 5s | up/down volume | v VSR on/off | f or double-click fullscreen\n"
-    "       click the bar at the bottom to seek | q quit\n";
 
 
 // --check: tries each part of the pipeline on its own and says which one is broken.
@@ -183,30 +170,17 @@ int main(int argc, char** argv) {
         if (no_handle(STD_ERROR_HANDLE)) freopen("CONOUT$", "w", stderr);
     }
 #endif
-    const char *path = nullptr, *model = "vsr.onnx", *collect_dir = nullptr, *engine_flag = nullptr;
-    bool vsr_on = true, selftest = false, checking = false, stats = false, fullscreen = false, want_rtx = true,
-         cpu_decode = false, start_paused = false, model_given = false;
-    int screen = 0;  // --screen N, counted from 1; 0 = the primary display
-    double start_at = -1;  // --start T: seconds; < 0: from the beginning
-    for (int i = 1; i < argc; i++) {
-        if (!strcmp(argv[i], "--model") && i + 1 < argc) model = argv[++i], model_given = true;
-        else if (!strcmp(argv[i], "--start") && i + 1 < argc) start_at = std::max(0.0, atof(argv[++i]));
-        else if (!strcmp(argv[i], "--paused")) start_paused = true;
-        else if (!strcmp(argv[i], "--screen") && i + 1 < argc) screen = atoi(argv[++i]);
-        else if (!strcmp(argv[i], "--collect") && i + 1 < argc) collect_dir = argv[++i];
-        else if (!strcmp(argv[i], "--no-vsr")) vsr_on = false;
-        else if (!strcmp(argv[i], "--no-rtx")) want_rtx = false;
-        else if (!strcmp(argv[i], "--cpu-decode")) cpu_decode = true;
-        else if (!strcmp(argv[i], "--fullscreen")) fullscreen = true;
-        else if (!strcmp(argv[i], "--stats")) stats = true;
-        else if (!strcmp(argv[i], "--selftest")) selftest = true;
-        else if (!strcmp(argv[i], "--engine") && i + 1 < argc) engine_flag = argv[++i];  // developers: full|rtx
-        else if (!strcmp(argv[i], "--check")) checking = true;
-        else if (!strcmp(argv[i], "--uitest")) return run_selftests();
-        else if (!strcmp(argv[i], "--version")) return printf("Open Player %s\n", OPEN_PLAYER_BUILD), 0;
-        else if (argv[i][0] != '-') (selftest || checking ? (model_given = true, model) : path) = argv[i];
-        else return fputs(USAGE, stderr), 2;
-    }
+    const Args args = parse_args(std::vector<std::string>(argv, argv + argc));
+    if (args.mode == Args::Usage) return fputs(USAGE, stderr), 2;
+    if (args.mode == Args::Uitest) return run_selftests();
+    if (args.mode == Args::Version) return printf("Open Player %s\n", OPEN_PLAYER_BUILD), 0;
+    const bool selftest = args.mode == Args::Selftest, checking = args.mode == Args::Check, stats = args.stats,
+               start_paused = args.paused, model_given = args.model_given;
+    const char *path = args.video.empty() ? nullptr : args.video.c_str(), *model = args.model.c_str(),
+               *collect_dir = args.collect.empty() ? nullptr : args.collect.c_str();
+    bool vsr_on = !args.no_vsr, fullscreen = args.fullscreen, want_rtx = !args.no_rtx, cpu_decode = args.cpu_decode;
+    int screen = args.screen;
+    const double start_at = args.start;
     // saved settings, with this run's flags on top; only the settings card and the volume change `saved`
     Settings saved = load_settings(settings_file()), cfg = saved;
     if (!want_rtx && cfg.upscaler == Upscaler::Rtx) cfg.upscaler = Upscaler::PixelFlow;
@@ -239,7 +213,7 @@ int main(int argc, char** argv) {
     std::string rtx_ver, rtx_why = "not needed: the full TensorRT is there";
     int rtx_minor = -1;
     finish_pending_rtx_removal();
-    const bool force_rtx = engine_flag && !strcmp(engine_flag, "rtx"), force_full = engine_flag && !strcmp(engine_flag, "full");
+    const bool force_rtx = args.engine == "rtx", force_full = args.engine == "full";
     const bool rtx_ok = (trt_from == TrtFrom::None || force_rtx) && !force_full &&
                         load_trt_rtx(saved.rtx_folder, rtx_ver, rtx_minor, rtx_why);
     const Engine engine = force_rtx ? (rtx_ok ? Engine::Rtx : Engine::None)
@@ -292,16 +266,16 @@ int main(int argc, char** argv) {
     }
 
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO)) return fprintf(stderr, "SDL: %s\n", SDL_GetError()), 1;
-    std::vector<SDL_DisplayID> ids;
-    std::vector<ScreenInfo> screens = list_screens(&ids);
-    int n_disp = (int)ids.size();
+    std::vector<SDL_DisplayID> screen_ids;
+    std::vector<ScreenInfo> monitors = list_screens(&screen_ids);
+    int n_disp = (int)screen_ids.size();
     if (!screen && !cfg.screen.empty()) {  // the saved monitor, found by name and size; gone: the primary
-        int i = match_screen(screens, cfg.screen);
-        if (i < n_disp && !screens[i].primary) screen = i + 1;
+        int i = match_screen(monitors, cfg.screen);
+        if (i < n_disp && !monitors[i].primary) screen = i + 1;
     }
     if (screen > n_disp) fprintf(stderr, "no screen %d: this machine has %d, playing on the primary one\n", screen, n_disp),
                          screen = 0;
-    SDL_DisplayID screen_id = !screen ? SDL_GetPrimaryDisplay() : screen > 0 && screen <= n_disp ? ids[screen - 1] : 0;
+    SDL_DisplayID screen_id = !screen ? SDL_GetPrimaryDisplay() : screen > 0 && screen <= n_disp ? screen_ids[screen - 1] : 0;
     if (!screen_id) return fprintf(stderr, "no screen %d: this machine has %d (see --check)\n", screen, n_disp), 2;
     // hidden until we know the video size; Vulkan needs the window first to choose the GPU
     SDL_Window* win = SDL_CreateWindow("Open Player", 1280, 720,
@@ -614,6 +588,14 @@ int main(int argc, char** argv) {
         };
         // Opening another file restarts the player on it with the same arguments: every buffer, the engine and
         // the window size depend on the video, so a fresh start is the simple, safe way to switch.
+        // how this run plays now, for a restart; keep_screen: stay on this monitor (else the saved one)
+        auto live_now = [&](bool keep_screen) {
+            LiveState l{(SDL_GetWindowFlags(win) & SDL_WINDOW_FULLSCREEN) != 0, have_vsr && !vsr_on, vsr_on && !use_rtx,
+                        cfg.cpu_decode};
+            for (size_t i = 0; keep_screen && i < screen_ids.size(); i++)
+                if (screen_ids[i] == screen_id) l.screen = (int)i + 1;
+            return l;
+        };
         auto open_video = [&](const std::string& p) {
             // the new process records it in recent files once it opened; a folder or a missing file would
             // otherwise end playback for nothing
@@ -621,14 +603,7 @@ int main(int argc, char** argv) {
                 post(ICON_X, "Can't play " + std::filesystem::path(p).filename().string(), -1, 2);
                 return (void)fprintf(stderr, "can't open %s: not a playable video\n", p.c_str());
             }
-            std::vector<std::string> args = restart_args(std::vector<std::string>(argv, argv + argc), p);
-            // keep how it plays now: fullscreen and VSR off survive the restart
-            args.erase(std::remove_if(args.begin() + 1, args.end(),
-                                      [](const std::string& a) { return a == "--fullscreen" || a == "--no-vsr"; }),
-                       args.end());
-            if (SDL_GetWindowFlags(win) & SDL_WINDOW_FULLSCREEN) args.push_back("--fullscreen");
-            if (have_vsr && !vsr_on) args.push_back("--no-vsr");
-            restart_with(args, p);
+            restart_with(reopen_args(std::vector<std::string>(argv, argv + argc), p, live_now(true)), p);
         };
         // the dialog answers from another thread: hand the path to the main loop as an event
         auto show_open_dialog = [&] {
@@ -735,8 +710,6 @@ int main(int argc, char** argv) {
 
         // the settings card (S, the gear, the menu); OPEN_PLAYER_SHOW_SETTINGS=1 opens it at start (timing tests)
         bool settings_open = getenv("OPEN_PLAYER_SHOW_SETTINGS") != nullptr;
-        std::vector<SDL_DisplayID> screen_ids;
-        std::vector<ScreenInfo> monitors = list_screens(&screen_ids);
         std::vector<std::string> pending_restart;  // a reopen waits a moment so its notice gets drawn
         double restart_at = 0;
         auto save_prefs = [&] {
@@ -748,13 +721,8 @@ int main(int argc, char** argv) {
         auto reopen = [&](const std::string& why, bool keep_screen) {
             post(ICON_SETTINGS, why, -1, 2);
             dirty = true;
-            pending_restart = reopen_args(std::vector<std::string>(argv, argv + argc), video_path, pos, paused);
-            int here = 0;
-            for (size_t i = 0; keep_screen && i < screen_ids.size(); i++)
-                if (screen_ids[i] == screen_id) here = (int)i + 1;
-            for (auto& f : live_flags(SDL_GetWindowFlags(win) & SDL_WINDOW_FULLSCREEN, have_vsr && !vsr_on,
-                                      vsr_on && !use_rtx, here))
-                pending_restart.push_back(f);
+            pending_restart = reopen_args(std::vector<std::string>(argv, argv + argc), video_path, live_now(keep_screen),
+                                          pos, paused);
             restart_at = now() + 0.25;
         };
         // Captions: the file's English tracks; on: the chosen one (the default: SDH first), off: a forced one only

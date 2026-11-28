@@ -78,37 +78,6 @@ std::string seek_notice_text(double delta, double target, double dur) {
     return std::string(delta > 0 ? "+5 s" : "−5 s") + " · " + clock_text(target);
 }
 
-std::string quote_arg(const std::string& a) {
-    if (!a.empty() && a.find_first_of(" \t\n\v\"") == std::string::npos) return a;
-    std::string out = "\"";
-    for (size_t i = 0;; i++) {
-        size_t slashes = 0;
-        while (i < a.size() && a[i] == '\\') i++, slashes++;
-        if (i == a.size()) {  // backslashes before the closing quote must not escape it
-            out.append(slashes * 2, '\\');
-            break;
-        }
-        if (a[i] == '"') out.append(slashes * 2 + 1, '\\');
-        else out.append(slashes, '\\');
-        out += a[i];
-    }
-    return out + '"';
-}
-
-std::vector<std::string> restart_args(const std::vector<std::string>& argv, const std::string& video) {
-    std::vector<std::string> out;  // without --start T and --paused: they belonged to the video being replaced
-    for (size_t i = 0; i < argv.size(); i++) {
-        if (i && argv[i] == "--start") i++;
-        else if (!i || argv[i] != "--paused") out.push_back(argv[i]);
-    }
-    for (size_t i = 1; i < out.size(); i++) {
-        if (out[i] == "--model" || out[i] == "--screen" || out[i] == "--collect") i++;  // skip the flag's value
-        else if (out[i].empty() || out[i][0] != '-') return out[i] = video, out;
-    }
-    out.push_back(video);
-    return out;
-}
-
 bool can_open(const std::string& path) {
     std::error_code ec;
     return fs::is_regular_file(path, ec);
@@ -1135,18 +1104,6 @@ int ui_selftest() {
     check(controls_visible(10, 9, false, false) &&!controls_visible(10, 7, false, false));  // 2 s rule
     check(controls_visible(10, 0, true, false) && controls_visible(10, 0, false, true));    // paused, hovered
     check(controls_visible(10, 7.5, false, false, 3) && !controls_visible(10, 7.5, false, false, 2));  // hide_after
-    check(restart_args({"open-player", "--model", "m.onnx", "a.mkv", "--screen", "2"}, "/x/My Movie (2012).mkv") ==
-          (std::vector<std::string>{"open-player", "--model", "m.onnx", "/x/My Movie (2012).mkv", "--screen", "2"}));
-    check(restart_args({"open-player", "a.mkv"}, "/b.mp4") == (std::vector<std::string>{"open-player", "/b.mp4"}));
-    check(restart_args({"open-player", "a.mkv", "--start", "61.5", "--paused"}, "/b.mp4") ==  // they were a.mkv's
-          (std::vector<std::string>{"open-player", "/b.mp4"}));
-    check(restart_args({"open-player", "--collect", "pairs", "a.mkv"}, "/b.mp4") ==  // a folder, not the video
-          (std::vector<std::string>{"open-player", "--collect", "pairs", "/b.mp4"}));
-    // Windows restart: one argument each after the C runtime splits the command line again
-    check(quote_arg("plain.mkv") == "plain.mkv" && quote_arg("") == "\"\"");
-    check(quote_arg("C:\\Videos\\My Movie (2012).mkv") == "\"C:\\Videos\\My Movie (2012).mkv\"");
-    check(quote_arg("C:\\dir with space\\") == "\"C:\\dir with space\\\\\"");  // trailing backslash doubled
-    check(quote_arg("say \"hi\"") == "\"say \\\"hi\\\"\"");
     check(fade_alpha(10, 10, true, .15, .3) == 0 && std::fabs(fade_alpha(10.075, 10, true, .15, .3) - .5f) < 1e-3 && fade_alpha(10.2, 10, true, .15, .3) == 1);
     check(fade_alpha(10, 10, false, .15, .3) == 1 && std::fabs(fade_alpha(10.15, 10, false, .15, .3) - .5f) < 1e-3 && fade_alpha(10.4, 10, false, .15, .3) == 0);
     UiNotice n{nullptr, "Volume 80%", .4f, 5, 1};

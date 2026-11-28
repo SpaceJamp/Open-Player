@@ -12,7 +12,6 @@
 #include <random>
 #include <sstream>
 
-#include "ui.h"
 
 static std::string trim(const std::string& s) {
     size_t a = s.find_first_not_of(" \t\r"), b = s.find_last_not_of(" \t\r");
@@ -277,31 +276,6 @@ int match_screen(const std::vector<ScreenInfo>& screens, const std::string& key)
     return 0;
 }
 
-std::vector<std::string> reopen_args(const std::vector<std::string>& argv, const std::string& video, double start,
-                                     bool paused) {
-    std::vector<std::string> kept;
-    for (size_t i = 0; i < argv.size(); i++) {
-        if (i && argv[i] == "--screen" && i + 1 < argv.size()) i++;  // and its value
-        else if (!i || (argv[i] != "--no-rtx" && argv[i] != "--no-vsr" && argv[i] != "--cpu-decode"))
-            kept.push_back(argv[i]);
-    }
-    std::vector<std::string> args = restart_args(kept, video);  // also drops an earlier --start/--paused
-    char t[32];
-    snprintf(t, sizeof t, "%.3f", start);  // ms: %g would round to whole seconds after 2.8 h
-    args.insert(args.end(), {"--start", t});
-    if (paused) args.push_back("--paused");
-    return args;
-}
-
-std::vector<std::string> live_flags(bool fullscreen, bool vsr_off, bool pixel_flow, int screen) {
-    std::vector<std::string> f;
-    if (fullscreen) f.push_back("--fullscreen");
-    if (vsr_off) f.push_back("--no-vsr");
-    else if (pixel_flow) f.push_back("--no-rtx");
-    if (screen > 0) f.insert(f.end(), {"--screen", std::to_string(screen)});
-    return f;
-}
-
 double start_position(double start, double dur) {
     return dur > 0 ? std::clamp(start, 0.0, std::max(0.0, dur - 1)) : std::max(0.0, start);
 }
@@ -343,8 +317,6 @@ int settings_selftest() {
         check(load_settings((dir / "big.txt").string()).upscaler == Upscaler::Rtx);
         std::filesystem::remove_all(dir);
     }
-    check(std::filesystem::path(settings_file()).filename() == "settings.txt" &&
-          std::filesystem::path(settings_file()).parent_path() == std::filesystem::path(recent_file()).parent_path());
 
     std::vector<ScreenInfo> mon = {{"PG27UCDM", 3840, 2160, 240, true}, {"LG ULTRAGEAR", 2560, 1440, 60, false},
                                    {"LG ULTRAGEAR", 1920, 1080, 60, false}};
@@ -358,18 +330,6 @@ int settings_selftest() {
     std::vector<ScreenInfo> mon2 = {{"A", 1, 1, 60, false}, {"B", 2, 2, 60, true}};
     check(match_screen(mon2, "Gone 1x1") == 1);  // the primary, wherever it is in the list
 
-    check(reopen_args({"open-player", "--screen", "2", "--no-rtx", "a.mkv", "--start", "3", "--paused"},
-                      "/x/My Movie (2012) \xc3\xa9.mkv", 61.5, false) ==
-          (std::vector<std::string>{"open-player", "/x/My Movie (2012) \xc3\xa9.mkv", "--start", "61.500"}));
-    check(reopen_args({"open-player", "--fullscreen", "a.mkv"}, "a.mkv", 0, true) ==
-          (std::vector<std::string>{"open-player", "--fullscreen", "a.mkv", "--start", "0.000", "--paused"}));
-    check(reopen_args({"open-player", "--model", "m.onnx", "--cpu-decode", "--no-vsr", "a.mkv"}, "a.mkv", 1, false) ==
-          (std::vector<std::string>{"open-player", "--model", "m.onnx", "a.mkv", "--start", "1.000"}));
-
-    // what a reopen keeps of this run without saving it: fullscreen, VSR off or Pixel Flow, the monitor (0: none)
-    check(live_flags(true, false, true, 2) == (std::vector<std::string>{"--fullscreen", "--no-rtx", "--screen", "2"}));
-    check(live_flags(false, true, true, 0) == (std::vector<std::string>{"--no-vsr"}));  // off wins over the upscaler
-    check(live_flags(false, false, false, 0).empty());
 
     check(start_position(5, .5) == 0 && start_position(5, 0) == 5);  // a clip of 1 s or less starts at 0
     check(settings_parse("\xEF\xBB\xBFupscaler=off\n").upscaler == Upscaler::Off);  // Notepad's UTF-8 BOM
