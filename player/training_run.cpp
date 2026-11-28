@@ -165,6 +165,93 @@ bool training_alive() {
     return read_run(r) && process_alive(r.pid, training_python());
 }
 
+bool parse_training_status(const std::string& j, TrainingStatus& out) {
+    if (j.size() > (1 << 20)) return false;
+    size_t i = 0;
+    auto ws = [&] { while (i < j.size() && isspace((unsigned char)j[i])) i++; };
+    auto str = [&](std::string& s) {
+        if (i >= j.size() || j[i] != '"') return false;
+        for (i++; i < j.size() && j[i] != '"'; i++) {
+            if (j[i] != '\\') { s += j[i]; continue; }
+            if (++i >= j.size()) return false;
+            char c = j[i];
+            s += c == 'n' ? '\n' : c == 't' ? '\t' : c == 'r' ? '\r' : c;  // \" \\ \/ as themselves; no \u (UTF-8)
+        }
+        return i++ < j.size();
+    };
+    auto skip = [&] {  // a nested array or object, strings included
+        int depth = 0;
+        do {
+            if (i >= j.size()) return false;
+            if (j[i] == '"') {
+                std::string dummy;
+                if (!str(dummy)) return false;
+                continue;
+            }
+            depth += j[i] == '[' || j[i] == '{';
+            depth -= j[i] == ']' || j[i] == '}';
+            i++;
+        } while (depth > 0);
+        return true;
+    };
+    TrainingStatus t;
+    ws();
+    if (i >= j.size() || j[i++] != '{') return false;
+    for (bool first = true;; first = false) {
+        ws();
+        if (i < j.size() && j[i] == '}' && first) { i++; break; }
+        std::string k;
+        if (!str(k)) return false;
+        ws();
+        if (i >= j.size() || j[i++] != ':') return false;
+        ws();
+        if (i >= j.size()) return false;
+        if (j[i] == '"') {
+            std::string v;
+            if (!str(v)) return false;
+            if (v.size() > 512) {  // shown as wrapped text every frame: keep it short, cut between characters
+                v.resize(512);
+                while (!v.empty() && ((unsigned char)v.back() & 0xC0) == 0x80) v.pop_back();
+                if (!v.empty() && ((unsigned char)v.back() & 0x80)) v.pop_back();  // the cut character's first byte
+            }
+            if (k == "state") t.state = v;
+            else if (k == "suggest") t.suggest = v;
+            else if (k == "out") t.out = v;
+            else if (k == "reason") t.reason = v;
+        } else if (j[i] == '[' || j[i] == '{') {
+            if (!skip()) return false;
+        } else if (!j.compare(i, 4, "null")) {
+            i += 4;
+        } else if (!j.compare(i, 4, "true") || !j.compare(i, 5, "false")) {
+            i += j[i] == 't' ? 4 : 5;
+        } else {
+            char* end = nullptr;
+            double v = strtod(j.c_str() + i, &end);
+            if (end == j.c_str() + i || !std::isfinite(v)) return false;
+            i = end - j.c_str();
+            const double whole = std::clamp(v, -1e15, 1e15);  // a hand-edited 1e300 must not overflow the cast
+            if (k == "step") t.step = (long long)whole;
+            else if (k == "steps") t.steps = (long long)whole;
+            else if (k == "updated") t.updated = (long long)whole;
+            else if (k == "batch") t.batch = (long long)whole;
+            else if (k == "loss") t.loss = v;
+            else if (k == "val_db") t.val_db = v, t.has_val = true;
+            else if (k == "best_db") t.best_db = v;
+            else if (k == "s_per_step") t.s_per_step = v;
+            else if (k == "eta_s") t.eta_s = std::clamp(v, 0.0, 1e9);  // the tab casts it to whole minutes
+        }
+        ws();
+        if (i < j.size() && j[i] == ',') { i++; continue; }
+        if (i < j.size() && j[i] == '}') { i++; break; }
+        return false;
+    }
+    if (t.state.empty()) return false;
+    out = t;
+    return true;
+}
+
+bool training_stale(const TrainingStatus& t, long long now) { return t.state == "training" && now - t.updated > 300; }
+
 bool status_current(const TrainingStatus& t, long long started) { return t.updated >= started; }
 
 void request_stop() {
@@ -268,6 +355,112 @@ bool start_over(std::string& error) {
     return ec ? (error = "can't delete " + training_work_dir(), false) : true;
 }
 
+TrainingSession::TrainingSession(bool gpu_ok) {
+    v_.gpu_ok = gpu_ok, v_.addon = training_addon_installed(), v_.log = train_log();
+    v_.has_checkpoint = has_checkpoint(), v_.has_best = has_best();
+}
+
+void TrainingSession::set_videos(const std::string& dir) {
+    videos_ = dir;
+    count_job_.stop();
+    video_count_ = -1;
+    count_job_.start([this, dir](Job& j) {
+        static const char* exts[] = {".mp4", ".mkv", ".webm", ".mov", ".avi", ".m4v", ".ts"};  // what train.py reads
+        int n = 0;
+        std::error_code ec;
+        for (auto it = fs::recursive_directory_iterator(fs::u8path(dir), fs::directory_options::skip_permission_denied, ec);
+             !ec && !j.cancelled() && it != fs::recursive_directory_iterator(); it.increment(ec)) {
+            std::string x = it->path().extension().string();
+            for (auto& c : x) c = (char)tolower((unsigned char)c);
+            for (const char* e : exts) n += x == e;
+        }
+        if (!j.cancelled()) video_count_ = n;
+        return true;
+    });
+}
+
+void TrainingSession::start_run(StartMode m) {
+    std::string err;
+    if (start_training(videos_, m, err)) v_.error.clear(), read_at_ = -10;
+    else v_.error = "Couldn't start training: " + err;
+}
+
+TrainingSession::Tick TrainingSession::tick(double now) {
+    Tick t;
+    if (addon_job_.finished()) {  // the add-on arrived (or didn't): start the run it was downloaded for
+        v_.addon = training_addon_installed();
+        if (addon_job_.ok) start_run(mode_);
+        else if (!addon_job_.cancelled()) v_.error = "Training add-on: " + addon_job_.error;
+    }
+    count_job_.finished();
+    if (export_job_.finished()) {
+        if (export_job_.ok) t.model_ready = true;
+        else v_.error = export_job_.error;
+    }
+    if (now - read_at_ < 1) return t;
+    read_at_ = now, t.read = true;
+    v_.has_checkpoint = has_checkpoint(), v_.has_best = has_best();
+    std::ifstream tf(fs::u8path(training_file()), std::ios::binary);
+    std::string text(1 << 20, '\0');
+    tf.read(text.data(), (std::streamsize)text.size());
+    text.resize((size_t)tf.gcount());
+    v_.known = parse_training_status(text, v_.status);
+    v_.own = v_.known && own_run(v_.status);
+    // the player's own run, from run.txt (any player that started it, before a restart too)
+    RunInfo run;
+    const bool have_run = read_run(run);
+    v_.alive = have_run && process_alive(run.pid, training_python());
+    v_.current = have_run && v_.own && status_current(v_.status, run.started);
+    if (have_run && !v_.alive) {  // it has ended: how?
+        const std::string& st = v_.status.state;
+        if (v_.current && st == "finished" && !export_job_.running())  // export it: Pixel Flow just works
+            export_job_.start([](Job& j) { return export_and_install(j.error); });
+        else if (!(v_.current && (st == "stopped" || st == "failed" || st == "finished")))
+            v_.error = "Training stopped unexpectedly; see " + train_log();
+        clear_run();
+    }
+    return t;
+}
+
+void TrainingSession::start() {
+    if (addon_job_.running() || v_.alive || videos_.empty()) return;
+    mode_ = has_checkpoint() ? StartMode::Resume : StartMode::New;
+    if (training_addon_installed() == 1) return start_run(mode_);
+    v_.error.clear();
+    addon_job_.start([](Job& j) { return install_addon(TRAINING_ADDON, j.reporter(), j.cancelled(), j.error); });
+}
+
+void TrainingSession::cancel_addon() { addon_job_.cancel(); }
+
+void TrainingSession::use_model() {
+    if (export_job_.start([](Job& j) { return export_and_install(j.error); })) v_.error.clear();
+}
+
+void TrainingSession::start_over() {
+    std::string err;
+    if (!::start_over(err)) v_.error = err;
+}
+
+void TrainingSession::remove_addon() {
+    ::remove_addon(TRAINING_ADDON, training_alive() || export_job_.running());
+    v_.addon = training_addon_installed();
+}
+
+TrainingView TrainingSession::view() const {
+    TrainingView v = v_;
+    v.video_count = video_count_;
+    v.addon_progress = addon_job_.running() ? addon_job_.fraction() : -1;
+    v.exporting = export_job_.running();
+    return v;
+}
+
+bool TrainingSession::busy() const { return addon_job_.running() || export_job_.running() || count_job_.running(); }
+
+void TrainingSession::stop() {
+    addon_job_.stop(), count_job_.stop();
+    export_job_.stop();  // an export takes seconds; its model would be half written
+}
+
 static std::string slurp(const fs::path& p) {
     std::ifstream f(p, std::ios::binary);
     std::stringstream s;
@@ -277,6 +470,41 @@ static std::string slurp(const fs::path& p) {
 
 int training_run_selftest() {
     int fails = 0;
+    {  // training.json as train.py writes it
+        TrainingStatus t;
+        check(parse_training_status(
+                  "{\"state\": \"training\", \"steps\": 100000, \"out\": \"D:\\\\Tr\xc3\xa4ning\\\\vsr.pt\", \"step\": 42000, "
+                  "\"loss\": 0.0312, \"s_per_step\": 0.13, \"eta_s\": 7540.0, \"val_db\": 1.84, \"best_db\": 1.91, "
+                  "\"suggest\": \"plateau: try --fft-loss 0.1\", \"updated\": 1795300000, \"extra\": [1, 2]}",
+                  t) &&
+              t.state == "training" && t.step == 42000 && t.steps == 100000 && t.loss == 0.0312 && t.has_val &&
+              t.best_db == 1.91 && t.out == "D:\\Tr\xc3\xa4ning\\vsr.pt" && t.suggest.find("fft") != std::string::npos);
+        TrainingStatus n;
+        check(parse_training_status("{\"state\": \"finished\", \"step\": 5, \"steps\": 5, \"val_db\": null}", n) &&
+              !n.has_val);
+        check(!parse_training_status("", n) && !parse_training_status("{\"state\": \"trai", n) &&
+              !parse_training_status("junk", n) && !parse_training_status("{\"step\": 5}", n));  // no state
+        check(!training_stale(t, 1795300000 + 100) && training_stale(t, 1795300000 + 400) &&
+              !training_stale(t, 1795300000 - 3600));  // updated "in the future" (clock set back): running
+        TrainingStatus h;  // hand-edited numbers far out of range: clamped, never cast out of range
+        check(parse_training_status("{\"state\": \"training\", \"step\": 1e300, \"steps\": -1e300, \"updated\": 1e30, "
+                                    "\"eta_s\": 1e300, \"loss\": -1e300}",
+                                    h) &&
+              h.step > 0 && h.steps <= 0 && h.updated > 0 && h.eta_s <= 1e9 && h.loss < 0);
+        TrainingStatus l;  // a huge string is cut, not shown whole
+        check(parse_training_status("{\"state\": \"training\", \"suggest\": \"" + std::string(5000, 'x') + "\"}", l) &&
+              l.suggest.size() <= 512);
+        std::string umlauts;
+        for (int i = 0; i < 1001; i++) umlauts += "\xc3\xa4";  // starts the cut at the 2nd byte of an "ä"
+        check(parse_training_status("{\"state\": \"x" + umlauts + "\"}", l) && l.state.size() % 2 == 1);
+        n.state = "finished";
+        check(!training_stale(n, 1795300000 + 400000));
+        check(std::filesystem::path(training_file()).filename() == "training.json");
+        TrainingStatus f;  // a failed run: its reason and the batch it got to
+        check(parse_training_status("{\"state\": \"failed\", \"reason\": \"no usable videos under D:\\\\x\", "
+                                    "\"batch\": 4}", f) &&
+              f.state == "failed" && f.reason == "no usable videos under D:\\x" && f.batch == 4);
+    }
 #ifdef _WIN32
     // a videos folder with a space, a non-ASCII letter and a trailing backslash reaches train.py exactly
     const std::string py = "C:\\Users\\Zo\xc3\xab\\AppData\\Local\\Open Player\\training\\python\\python.exe",

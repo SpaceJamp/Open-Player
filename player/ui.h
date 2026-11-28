@@ -5,6 +5,7 @@
 
 #include "captions.h"
 #include "settings.h"
+#include "training_run.h"
 
 // Recent files: newest first, no duplicates, at most 10.
 std::vector<std::string> add_recent(std::vector<std::string> list, const std::string& path);
@@ -67,20 +68,9 @@ struct UiState {
     std::string update_status;
     int update_build = 0;
     float update_progress = -1;
-    // the Training tab: train.py's training.json (training_known false: no file yet), and the time now
-    TrainingStatus training;
-    bool training_known = false;
+    // the Training tab, and the time now (to tell a run that went silent)
+    TrainingView training;
     long long now_unix = 0;
-    // training from the player (the videos folder is settings.train_videos)
-    int train_video_count = -1;           // videos found in that folder; -1: not counted yet
-    int training_addon = 0;               // training_addon_installed(): 0 none, 1 current, 2 outdated
-    float training_addon_progress = -1;   // the add-on's download (< 0: none)
-    std::string training_error;           // the last thing that went wrong here (download, start, export)
-    std::string training_log;             // train.log, named when a run failed
-    bool training_own = false;            // training.json is the player's own run (it may control it)
-    bool has_checkpoint = false, has_best = false, exporting = false, gpu_ok = true;
-    bool training_alive = false;    // the player's run is going (its process, from run.txt)
-    bool training_current = false;  // training.json is that run's, not one before it
     // captions: all known cues (owned by the caller), the playback time to show them at, the source picture's size
     // (to place picture subtitles), and the English tracks for the CC button and the menu
     const std::vector<Cue>* cues = nullptr;

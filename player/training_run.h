@@ -3,9 +3,21 @@
 // player's handles), so closing or restarting the player doesn't stop it. The run is recorded on disk (run.txt: its
 // process id and start time), so any later player knows it's running, can stop it (a training.stop file next to
 // training.json) and, once it has finished, exports its best checkpoint as the Pixel Flow the player loads.
+#include <atomic>
 #include <string>
 
-#include "settings.h"
+#include "job.h"
+
+// train.py's progress, from training.json (training_file())
+struct TrainingStatus {
+    std::string state, suggest, out, reason;  // state: "training", "finished", "stopped" or "failed" (reason)
+    long long step = 0, steps = 0, updated = 0, batch = 0;
+    double loss = -1, val_db = 0, best_db = 0, s_per_step = 0, eta_s = 0;
+    bool has_val = false;
+};
+bool parse_training_status(const std::string& json, TrainingStatus& out);  // false: not a status
+bool training_stale(const TrainingStatus& t, long long now);  // "training" but silent for 5 minutes: not running
+
 
 // New: no checkpoint yet. Resume: continue the checkpoint, or another 100000 steps if it has finished.
 enum class StartMode { New, Resume };
@@ -40,4 +52,48 @@ bool export_and_install(std::string& error);
 // vsr.prev.*, and a failure on the way puts it back.
 bool install_model(const std::string& work, const std::string& data_dir, std::string& error);
 bool start_over(std::string& error);  // deletes training_work_dir(); refused while the run is going
+// What the Training tab shows: train.py's status and what the player knows about its own run.
+struct TrainingView {
+    TrainingStatus status;
+    bool known = false;  // training.json was read and is a status
+    int video_count = -1;         // videos in the chosen folder; -1: not counted yet
+    int addon = 0;                // training_addon_installed(): 0 none, 1 current, 2 outdated
+    float addon_progress = -1;    // the add-on's download (< 0: none)
+    std::string error;            // the last thing that went wrong here (download, start, export)
+    std::string log;              // train.log, named when a run failed
+    bool own = false;             // training.json is the player's own run (it may control it)
+    bool has_checkpoint = false, has_best = false, exporting = false, gpu_ok = true;
+    bool alive = false;    // the player's run is going (its process, from run.txt)
+    bool current = false;  // training.json is that run's, not one before it
+};
+
+// The player's side of training: the videos folder's count, the add-on's download (then the start it was for),
+// the run's supervision and the export of a run that finished, each on a thread of its own when it takes time.
+class TrainingSession {
+public:
+    explicit TrainingSession(bool gpu_ok);
+    void set_videos(const std::string& dir);  // the folder to train on: counts its videos
+    struct Tick {
+        bool read = false;         // training.json and run.txt were read again (once a second)
+        bool model_ready = false;  // an export installed a new Pixel Flow: the player loads it by reopening
+    };
+    Tick tick(double now);  // every pass of the main loop
+    void start();           // trains on the folder, downloading the add-on first when it's missing or outdated
+    void cancel_addon();
+    void use_model();       // exports the best checkpoint as the Pixel Flow the player loads
+    void start_over();      // deletes the training so far
+    void remove_addon();
+    TrainingView view() const;
+    bool busy() const;  // something is in progress: its progress moves
+    void stop();        // cancels the download and the count, waits for an export; the run itself keeps going
+
+private:
+    void start_run(StartMode m);
+    std::atomic<int> video_count_{-1};
+    std::string videos_;
+    StartMode mode_ = StartMode::New;
+    double read_at_ = -10;
+    TrainingView v_;
+    Job addon_job_, export_job_, count_job_;  // last: destroyed (stopped) first, before what their work writes
+};
 int training_run_selftest();          // part of --uitest; 0 on pass

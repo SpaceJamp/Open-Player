@@ -469,20 +469,23 @@ int main(int argc, char** argv) {
         auto toggle_fullscreen = [&] { SDL_SetWindowFullscreen(win, !(SDL_GetWindowFlags(win) & SDL_WINDOW_FULLSCREEN)); };
         // replaces this process with the player run with args (open another video, reopen after a settings change)
         double position_saved_at = now();
-        TrainingStatus training;  // the Training tab's training.json, read once a second while it's open
-        bool training_known = false;
-        double training_read_at = -10;
         auto save_position = [&] {  // this video's spot, for "Remember where I left off"
             position_saved_at = now();
             if (!frames_shown) return;  // quit before the first frame: pos is still 0, keep the saved spot
             save_positions(positions_file(), positions_add(load_positions(positions_file()), video_path, pos));
         };
-        // the work that runs on threads of its own: the add-on downloads (the Training add-on's then starts the run it
-        // was for), the export, the count of the videos to train on, the update's download
-        Job addon_job, rtx_job, tr_job, ex_job, count_job, upd_job;
-        Job* const jobs[] = {&addon_job, &rtx_job, &tr_job, &ex_job, &count_job, &upd_job};
+        // the work that runs on threads of its own: the TensorRT add-on downloads and the update's download, and
+        // training's (its add-on, its export, the count of the videos to train on)
+        Job addon_job, rtx_job, upd_job;
+        Job* const jobs[] = {&addon_job, &rtx_job, &upd_job};
+        TrainingSession training([] {
+            int n = 0;
+            return cudaGetDeviceCount(&n) == cudaSuccess && n > 0;
+        }());
+        if (!cfg.train_videos.empty()) training.set_videos(cfg.train_videos);
         auto restart_with = [&](std::vector<std::string> args, const std::string& video) {
             for (Job* j : jobs) j->stop();  // cancelled (partial files deleted), not cut off by the restart
+            training.stop();
             ups.save_cache();  // _execv skips destructors: TensorRT for RTX's compiled kernels, for the next start
             if (cfg.remember_position) save_position();
             if (volume_unsaved) save_settings(settings_file(), saved);
@@ -547,41 +550,6 @@ int main(int argc, char** argv) {
                     SDL_PushEvent(&ev);
                 },
                 nullptr, win, nullptr, false);
-        };
-        std::atomic<int> video_count{-1};
-        bool tr_alive = false, tr_current = false;
-        std::string training_error;
-        StartMode tr_mode = StartMode::New;
-        int tr_addon = training_addon_installed();
-        bool tr_ckpt = has_checkpoint(), tr_best = has_best();
-        const bool gpu_ok = [] {
-            int n = 0;
-            return cudaGetDeviceCount(&n) == cudaSuccess && n > 0;
-        }();
-        auto count_videos = [&](const std::string& dir) {
-            count_job.stop();
-            video_count = -1;
-            count_job.start([&video_count, dir](Job& j) {
-                static const char* exts[] = {".mp4", ".mkv", ".webm", ".mov", ".avi", ".m4v", ".ts"};  // train.py's
-                int n = 0;
-                std::error_code ec;
-                for (auto it = std::filesystem::recursive_directory_iterator(
-                         std::filesystem::u8path(dir), std::filesystem::directory_options::skip_permission_denied, ec);
-                     !ec && !j.cancelled() && it != std::filesystem::recursive_directory_iterator(); it.increment(ec)) {
-                    std::string x = it->path().extension().string();
-                    for (auto& c : x) c = (char)tolower((unsigned char)c);
-                    for (const char* e : exts) n += x == e;
-                }
-                if (!j.cancelled()) video_count = n;
-                return true;
-            });
-        };
-        if (!cfg.train_videos.empty()) count_videos(cfg.train_videos);
-
-        auto start_own_training = [&](StartMode m) {
-            std::string err;
-            if (start_training(cfg.train_videos, m, err)) training_error.clear(), training_read_at = -10;
-            else training_error = "Couldn't start training: " + err;
         };
         auto show_train_folder_dialog = [&] {  // the videos to train on; arrives as SDL_EVENT_USER with code 2
             SDL_ShowOpenFolderDialog(
@@ -690,19 +658,16 @@ int main(int argc, char** argv) {
                 if (rtx_job.ok && !rtx_job.cancelled()) reopen("TensorRT for RTX installed: reopening...", true);
                 else if (!rtx_job.cancelled()) post(ICON_X, "TensorRT for RTX: " + rtx_job.error, -1, 4);
             }
-            if (tr_job.finished()) {  // the Training add-on: start the run it was downloaded for
-                tr_addon = training_addon_installed();
-                if (tr_job.ok) start_own_training(tr_mode);
-                else if (!tr_job.cancelled()) training_error = "Training add-on: " + tr_job.error;
-            }
-            count_job.finished();
-            if (ex_job.finished()) {  // the export: load the new Pixel Flow by reopening
-                if (!ex_job.ok) training_error = ex_job.error;
-                else if (probe.engine == Engine::None)
+            const TrainingSession::Tick tt = training.tick(now());
+            if (tt.model_ready) {  // a run's export: load the new Pixel Flow by reopening
+                if (probe.engine == Engine::None)
                     post(ICON_SPARKLES, "Pixel Flow is ready; it also needs TensorRT for RTX: Settings > Upscaling > Download", -1, 6);
                 else reopen("Loading your Pixel Flow...", true);
             }
+            if (tt.read && settings_open && cfg.settings_tab == 1)
+                ui_redraw = std::max(ui_redraw, 1);  // paused, nothing else redraws: the tab must still update
             for (Job* j : jobs) dirty |= j->running() && settings_open;  // its progress moves
+            dirty |= training.busy() && settings_open;
             if (!pending_restart.empty() && now() >= restart_at) {
                 restart_with(pending_restart, video_path);  // returns only if it failed
                 pending_restart.clear();
@@ -723,7 +688,7 @@ int main(int argc, char** argv) {
                         std::filesystem::exists(f / "bin" / "nvinfer_11.dll", ec))
                         p = (f / "bin").u8string();
                     if (e.user.code == 2) {
-                        saved.train_videos = cfg.train_videos = p, save_prefs(), count_videos(p);
+                        saved.train_videos = cfg.train_videos = p, save_prefs(), training.set_videos(p);
                         continue;
                     }
                     if (e.user.code == 1 && !std::filesystem::exists(std::filesystem::u8path(p) / "nvinfer_11.dll", ec)) {
@@ -870,41 +835,11 @@ int main(int argc, char** argv) {
                 us.trt_addon = probe.trt_from == TrtFrom::AddOn, us.trt_loaded = probe.trt_from != TrtFrom::None;
                 us.own_folder = probe.trt_from == TrtFrom::UserFolder || (probe.engine == Engine::Rtx && !saved.rtx_folder.empty() && !rtx_from_addon());
                 us.rtx_addon = addon_installed(TRT_RTX_ADDON);
-                if (now() - training_read_at >= 1) {  // training.json, once a second
-                    training_read_at = now();
-                    tr_ckpt = has_checkpoint(), tr_best = has_best();
-                    std::ifstream tf(std::filesystem::u8path(training_file()), std::ios::binary);
-                    std::string text(1 << 20, '\0');
-                    tf.read(text.data(), (std::streamsize)text.size());
-                    text.resize((size_t)tf.gcount());
-                    training_known = parse_training_status(text, training);
-                    // the player's own run, from run.txt (any player that started it, before a restart too)
-                    const bool own = training_known && own_run(training);
-                    RunInfo run;
-                    const bool have_run = read_run(run);
-                    tr_alive = have_run && process_alive(run.pid, training_python());
-                    tr_current = have_run && own && status_current(training, run.started);
-                    if (have_run && !tr_alive) {  // it has ended: how?
-                        if (tr_current && training.state == "finished" && !ex_job.running())  // export it: Pixel Flow just works
-                            ex_job.start([](Job& j) { return export_and_install(j.error); });
-                        else if (!(tr_current && (training.state == "stopped" || training.state == "failed" ||
-                                                     training.state == "finished")))
-                            training_error = "Training stopped unexpectedly; see " + train_log();
-                        clear_run();
-                    }
-                    if (settings_open && cfg.settings_tab == 1)
-                        ui_redraw = std::max(ui_redraw, 1);  // paused, nothing else redraws: the tab must still update
-                }
-                us.training = training, us.training_known = training_known, us.now_unix = (long long)time(nullptr);
+                us.training = training.view(), us.now_unix = (long long)time(nullptr);
                 if (media.cues_version() != cue_seen)  // new cues while paused must still show
                     cue_seen = media.cues_version(), cue_copy = media.cues(), ui_redraw = std::max(ui_redraw, 1);
                 us.cues = &cue_copy, us.cue_pos = pos, us.video_w = w, us.video_h = h;
                 us.caption_names = cap_names, us.caption_track = cap_track, us.caption_forced = cap_forced;
-                us.train_video_count = video_count, us.training_addon = tr_addon, us.training_error = training_error;
-                us.training_addon_progress = tr_job.running() ? tr_job.fraction() : -1;
-                us.training_own = training_known && own_run(training), us.training_log = train_log();
-                us.has_checkpoint = tr_ckpt, us.has_best = tr_best, us.exporting = ex_job.running(), us.gpu_ok = gpu_ok;
-                us.training_alive = tr_alive, us.training_current = tr_current;
                 if (upd_checking) us.update_status = "Checking for updates...";
                 else if (upd_job.running()) {
                     us.update_status = "Downloading build " + std::to_string(upd->info.build) + "...";
@@ -996,21 +931,11 @@ int main(int argc, char** argv) {
                             upd_job.start([&](Job& j) { return download_update(*upd, j.reporter(), j.cancelled(), upd_path, j.error); });
                         break;
                     case UiAction::ChooseTrainVideos: show_train_folder_dialog(); break;
-                    case UiAction::StartTraining: {
-                        if (tr_job.running() || tr_alive || cfg.train_videos.empty()) break;
-                        tr_mode = has_checkpoint() ? StartMode::Resume : StartMode::New;
-                        if (training_addon_installed() == 1) {
-                            start_own_training(tr_mode);
-                            break;
-                        }
-                        training_error.clear();
-                        tr_job.start([](Job& j) { return install_addon(TRAINING_ADDON, j.reporter(), j.cancelled(), j.error); });
-                        break;
-                    }
-                    case UiAction::CancelTrainingAddon: tr_job.cancel(); break;
+                    case UiAction::StartTraining: training.start(); break;
+                    case UiAction::CancelTrainingAddon: training.cancel_addon(); break;
                     case UiAction::StopTraining: request_stop(); break;
                     case UiAction::UseModel:
-                        if (ex_job.start([](Job& j) { return export_and_install(j.error); })) training_error.clear();
+                        training.use_model();
                         break;
                     case UiAction::StartOver: {
                         const SDL_MessageBoxButtonData btns[] = {
@@ -1022,12 +947,11 @@ int main(int argc, char** argv) {
                                                      2, btns, nullptr};
                         int pick = 0;
                         std::string err;
-                        if (SDL_ShowMessageBox(&box, &pick) && pick == 1 && !start_over(err)) training_error = err;
+                        if (SDL_ShowMessageBox(&box, &pick) && pick == 1) training.start_over();
                         break;
                     }
                     case UiAction::RemoveTrainingAddon:
-                        remove_addon(TRAINING_ADDON, training_alive() || ex_job.running());
-                        tr_addon = training_addon_installed();
+                        training.remove_addon();
                         break;
                     case UiAction::RemoveTensorRT:
                         remove_addon(TENSORRT_ADDON, probe.trt_from == TrtFrom::AddOn);  // in use: removed when the player reopens
@@ -1118,6 +1042,7 @@ int main(int argc, char** argv) {
         if (cfg.remember_position) save_position();
         // a download in progress is cancelled (its partial file deleted); the training run itself keeps going
         for (Job* j : jobs) j->stop();
+        training.stop();
         if (upd_check.joinable()) upd_check.detach();  // owns its shared state; may still be waiting on the network
         if (volume_unsaved) save_settings(settings_file(), saved);
         drop_ahead();

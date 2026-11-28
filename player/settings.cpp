@@ -167,92 +167,6 @@ double resume_point(const Positions& p, const std::string& path, double dur) {
 }
 
 // training.json: one flat object of strings, numbers and null (nested values are skipped); strict, small
-bool parse_training_status(const std::string& j, TrainingStatus& out) {
-    if (j.size() > (1 << 20)) return false;
-    size_t i = 0;
-    auto ws = [&] { while (i < j.size() && isspace((unsigned char)j[i])) i++; };
-    auto str = [&](std::string& s) {
-        if (i >= j.size() || j[i] != '"') return false;
-        for (i++; i < j.size() && j[i] != '"'; i++) {
-            if (j[i] != '\\') { s += j[i]; continue; }
-            if (++i >= j.size()) return false;
-            char c = j[i];
-            s += c == 'n' ? '\n' : c == 't' ? '\t' : c == 'r' ? '\r' : c;  // \" \\ \/ as themselves; no \u (UTF-8)
-        }
-        return i++ < j.size();
-    };
-    auto skip = [&] {  // a nested array or object, strings included
-        int depth = 0;
-        do {
-            if (i >= j.size()) return false;
-            if (j[i] == '"') {
-                std::string dummy;
-                if (!str(dummy)) return false;
-                continue;
-            }
-            depth += j[i] == '[' || j[i] == '{';
-            depth -= j[i] == ']' || j[i] == '}';
-            i++;
-        } while (depth > 0);
-        return true;
-    };
-    TrainingStatus t;
-    ws();
-    if (i >= j.size() || j[i++] != '{') return false;
-    for (bool first = true;; first = false) {
-        ws();
-        if (i < j.size() && j[i] == '}' && first) { i++; break; }
-        std::string k;
-        if (!str(k)) return false;
-        ws();
-        if (i >= j.size() || j[i++] != ':') return false;
-        ws();
-        if (i >= j.size()) return false;
-        if (j[i] == '"') {
-            std::string v;
-            if (!str(v)) return false;
-            if (v.size() > 512) {  // shown as wrapped text every frame: keep it short, cut between characters
-                v.resize(512);
-                while (!v.empty() && ((unsigned char)v.back() & 0xC0) == 0x80) v.pop_back();
-                if (!v.empty() && ((unsigned char)v.back() & 0x80)) v.pop_back();  // the cut character's first byte
-            }
-            if (k == "state") t.state = v;
-            else if (k == "suggest") t.suggest = v;
-            else if (k == "out") t.out = v;
-            else if (k == "reason") t.reason = v;
-        } else if (j[i] == '[' || j[i] == '{') {
-            if (!skip()) return false;
-        } else if (!j.compare(i, 4, "null")) {
-            i += 4;
-        } else if (!j.compare(i, 4, "true") || !j.compare(i, 5, "false")) {
-            i += j[i] == 't' ? 4 : 5;
-        } else {
-            char* end = nullptr;
-            double v = strtod(j.c_str() + i, &end);
-            if (end == j.c_str() + i || !std::isfinite(v)) return false;
-            i = end - j.c_str();
-            const double whole = std::clamp(v, -1e15, 1e15);  // a hand-edited 1e300 must not overflow the cast
-            if (k == "step") t.step = (long long)whole;
-            else if (k == "steps") t.steps = (long long)whole;
-            else if (k == "updated") t.updated = (long long)whole;
-            else if (k == "batch") t.batch = (long long)whole;
-            else if (k == "loss") t.loss = v;
-            else if (k == "val_db") t.val_db = v, t.has_val = true;
-            else if (k == "best_db") t.best_db = v;
-            else if (k == "s_per_step") t.s_per_step = v;
-            else if (k == "eta_s") t.eta_s = std::clamp(v, 0.0, 1e9);  // the tab casts it to whole minutes
-        }
-        ws();
-        if (i < j.size() && j[i] == ',') { i++; continue; }
-        if (i < j.size() && j[i] == '}') { i++; break; }
-        return false;
-    }
-    if (t.state.empty()) return false;
-    out = t;
-    return true;
-}
-
-bool training_stale(const TrainingStatus& t, long long now) { return t.state == "training" && now - t.updated > 300; }
 
 std::string screen_key(const std::vector<ScreenInfo>& screens, int i) {
     std::string k = name_size(screens[i]);
@@ -365,41 +279,6 @@ int settings_selftest() {
         check(load_positions(f) == r);  // junk lines skipped
         std::filesystem::remove_all(dir);
         check(std::filesystem::path(positions_file()).filename() == "positions.txt");
-    }
-    {  // training.json as train.py writes it
-        TrainingStatus t;
-        check(parse_training_status(
-                  "{\"state\": \"training\", \"steps\": 100000, \"out\": \"D:\\\\Tr\xc3\xa4ning\\\\vsr.pt\", \"step\": 42000, "
-                  "\"loss\": 0.0312, \"s_per_step\": 0.13, \"eta_s\": 7540.0, \"val_db\": 1.84, \"best_db\": 1.91, "
-                  "\"suggest\": \"plateau: try --fft-loss 0.1\", \"updated\": 1795300000, \"extra\": [1, 2]}",
-                  t) &&
-              t.state == "training" && t.step == 42000 && t.steps == 100000 && t.loss == 0.0312 && t.has_val &&
-              t.best_db == 1.91 && t.out == "D:\\Tr\xc3\xa4ning\\vsr.pt" && t.suggest.find("fft") != std::string::npos);
-        TrainingStatus n;
-        check(parse_training_status("{\"state\": \"finished\", \"step\": 5, \"steps\": 5, \"val_db\": null}", n) &&
-              !n.has_val);
-        check(!parse_training_status("", n) && !parse_training_status("{\"state\": \"trai", n) &&
-              !parse_training_status("junk", n) && !parse_training_status("{\"step\": 5}", n));  // no state
-        check(!training_stale(t, 1795300000 + 100) && training_stale(t, 1795300000 + 400) &&
-              !training_stale(t, 1795300000 - 3600));  // updated "in the future" (clock set back): running
-        TrainingStatus h;  // hand-edited numbers far out of range: clamped, never cast out of range
-        check(parse_training_status("{\"state\": \"training\", \"step\": 1e300, \"steps\": -1e300, \"updated\": 1e30, "
-                                    "\"eta_s\": 1e300, \"loss\": -1e300}",
-                                    h) &&
-              h.step > 0 && h.steps <= 0 && h.updated > 0 && h.eta_s <= 1e9 && h.loss < 0);
-        TrainingStatus l;  // a huge string is cut, not shown whole
-        check(parse_training_status("{\"state\": \"training\", \"suggest\": \"" + std::string(5000, 'x') + "\"}", l) &&
-              l.suggest.size() <= 512);
-        std::string umlauts;
-        for (int i = 0; i < 1001; i++) umlauts += "\xc3\xa4";  // starts the cut at the 2nd byte of an "ä"
-        check(parse_training_status("{\"state\": \"x" + umlauts + "\"}", l) && l.state.size() % 2 == 1);
-        n.state = "finished";
-        check(!training_stale(n, 1795300000 + 400000));
-        check(std::filesystem::path(training_file()).filename() == "training.json");
-        TrainingStatus f;  // a failed run: its reason and the batch it got to
-        check(parse_training_status("{\"state\": \"failed\", \"reason\": \"no usable videos under D:\\\\x\", "
-                                    "\"batch\": 4}", f) &&
-              f.state == "failed" && f.reason == "no usable videos under D:\\x" && f.batch == 4);
     }
     {  // the Training tab's videos folder
         Settings v;
