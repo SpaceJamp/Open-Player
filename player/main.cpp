@@ -37,7 +37,7 @@
 #include "media.h"
 #include "theme.h"
 #include "ui.h"
-#include "vsr.h"
+#include "upscalers.h"
 #include "collect.h"
 #include "settings.h"
 #include "build_info.h"  // generated: OPEN_PLAYER_BUILD
@@ -290,12 +290,9 @@ int main(int argc, char** argv) {
         if (!media.open(path, disp.cuda_device(), !cpu_decode)) return 1;
         media.set_paused(true);  // nothing plays while the upscalers get ready (a TensorRT engine build takes a minute)
         int w = media.width(), h = media.height();
-        // Like RTX VSR: only upscale video smaller than the screen in both directions. A 4K video on a 4K screen,
-        // including 3840x1608 widescreen, would be blown up to 8K (7 fps on an RTX 5080) just to be shrunk back.
         int screen_w = 0, screen_h = 0;
         if (const SDL_DisplayMode* m = SDL_GetDesktopDisplayMode(screen_id))
             screen_w = (int)std::lround(m->w * m->pixel_density), screen_h = (int)std::lround(m->h * m->pixel_density);
-        bool worth_it = !screen_h || (w < screen_w && h < screen_h);
 
         // show the window now: building a TensorRT engine for a new resolution takes up to a minute
         SDL_Rect area;
@@ -321,58 +318,21 @@ int main(int argc, char** argv) {
             SDL_SetWindowFullscreen(win, true), SDL_SyncWindow(win);
         SDL_PumpEvents();
 
-        // when the network's fixed factor would overshoot the screen (1440p x2 = 5K on a 4K screen), shrink the
-        // video first so the output lands exactly on it: 2560x1440 -> 1920x1080 -> 3840x2160. Gives up a little
-        // source detail for 25 ms per frame instead of 46 (which dropped 1440p30 to 18 fps with the standard model).
-        // The plan uses Pixel Flow's factor, or 2x without a model (RTX VSR follows the same plan).
-        int ms = worth_it ? Vsr::model_scale(model) : 0, nw = w, nh = h;
-        if (worth_it && ms <= 0) ms = 2;
-        if (ms > 0 && screen_h && (w * ms > screen_w || h * ms > screen_h)) {
-            double k = std::fmin((double)screen_w / (w * ms), (double)screen_h / (h * ms));
-            nw = (int)std::lround(w * k) & ~1, nh = (int)std::lround(h * k) & ~1;
-            fprintf(stderr, "VSR: shrinking %dx%d to %dx%d first, so %dx lands on the %dx%d screen\n", w, h, nw, nh,
-                    ms, screen_w, screen_h);
-        }
-        // Pixel Flow: needs your own trained model and TensorRT. Nobody gets a model with the player.
-        Vsr vsr;
-        bool model_there = std::filesystem::exists(std::filesystem::u8path(model));
-        bool have_pxf = worth_it && model_there && probe.engine != Engine::None && vsr.open(model, nw, nh, st, probe.engine, probe.rtx_minor);
-        bool shrink = have_pxf && (nw != w || nh != h);
-        __half* full = nullptr;  // full-size RGB frame, when it gets shrunk before the network
-        if (shrink) cudaMalloc(&full, 3ull * w * h * 2);
-        if (!worth_it)
-            fprintf(stderr, "VSR off: the video (%dx%d) already fills the screen (%dx%d)\n", w, h, screen_w, screen_h);
-        else if (!have_pxf)
-            fprintf(stderr, "Pixel Flow: %s\n", !model_there ? "no model (vsr.onnx): train your own to use it"
-                                                : probe.engine == Engine::None ? "needs TensorRT for RTX (Settings > Upscaling)"
-                                                                           : "couldn't load the model");
-        int s = have_pxf ? vsr.scale() : worth_it ? ms : 1;
-        // NVIDIA RTX VSR goes first on Windows, and whenever Pixel Flow can't run; Pixel Flow when chosen, and on Linux.
+        Upscalers ups;
+        if (!ups.open(w, h, screen_w, screen_h, model, probe, vsr_on, want_rtx, st))
+            return fprintf(stderr, "VSR: out of GPU memory\n"), 1;
+        const int s = ups.s, nw = ups.nw, nh = ups.nh;
 #ifdef HAVE_RTX_VSR
-        RtxVsr rtx;
-        // otherwise opened on first use (settings card, V after --no-vsr)
-        bool rtx_tried = worth_it && vsr_on && (want_rtx || !have_pxf);
-        bool rtx_ok = rtx_tried && rtx.open(w, h, nw * s, nh * s, st);
-        bool use_rtx = rtx_ok;
-        fprintf(stderr, "%s\n", rtx_vsr_line(rtx_tried, rtx_ok).c_str());
         Collector col;
-        bool collecting = collect_dir && use_rtx && col.open(collect_dir, w, h, nw * s, nh * s, s, st);
+        bool collecting = collect_dir && ups.on && ups.rtx && col.open(collect_dir, w, h, nw * s, nh * s, s, st);
         if (collect_dir)
             fprintf(stderr, collecting ? "collect: saving RTX VSR training pairs in %s\n"
                                        : "collect: off (needs RTX VSR at exactly 2x - no shrinking to fit the screen -, "
                                          "a video of at least 128x128, and %s writable and under 2 GB)\n",
                     collect_dir);
 #else
-        bool use_rtx = false, rtx_ok = false, rtx_tried = false;
-        (void)want_rtx;
         if (collect_dir) fprintf(stderr, "collect: needs NVIDIA RTX VSR, which this build doesn't have\n");
 #endif
-        bool have_vsr = have_pxf || rtx_ok;  // something can upscale (grows when RTX VSR opens later)
-        vsr_on &= have_vsr;
-        if (have_vsr) fprintf(stderr, "VSR: %s\n", !vsr_on ? "off" : use_rtx ? "NVIDIA RTX Video Super Resolution"
-                                                                             : "Pixel Flow");
-        __half* plain = nullptr;  // RGB frame when there is no Pixel Flow engine to borrow the input buffer from
-        if (!have_pxf) cudaMalloc(&plain, 3ull * w * h * 2);
         if (!disp.alloc(std::max(w, nw * s), std::max(h, nh * s))) return fprintf(stderr, "display: out of GPU memory\n"), 1;
 
         const double dur = media.duration();
@@ -472,56 +432,26 @@ int main(int argc, char** argv) {
             post(volume > 0 ? ICON_VOLUME : ICON_VOLUME_OFF, "Volume " + std::to_string((int)std::lround(volume * 100)) + "%",
                  notice_level(volume));
         };
-        auto dims = [](int a, int b) { return std::to_string(a) + "x" + std::to_string(b); };
-        auto describe_vsr = [&] {  // the info overlay's upscaler line
-            return !have_vsr ? std::string(worth_it ? "none" : "off (fills screen)")
-                   : !vsr_on && !have_pxf ? std::string("off")
-                   : use_rtx ? "NVIDIA RTX, " + dims(w, h) + " -> " + dims(nw * s, nh * s)  // full-size in
-                             : "Pixel Flow " + std::to_string(s) + "x, " + dims(nw, nh) + " -> " + dims(nw * s, nh * s) +
-                                   (shrink ? " (shrunk from " + dims(w, h) + ")" : "");
-        };
-        std::string vsr_desc = describe_vsr();
-        // the upscaler V and the badge turn back on: the last one chosen in settings (or the default)
-        Upscaler chosen = vsr_on ? (use_rtx ? Upscaler::Rtx : Upscaler::PixelFlow)  // what actually runs
-                          : cfg.upscaler != Upscaler::Off ? cfg.upscaler
-                          : saved.upscaler != Upscaler::Off ? saved.upscaler : Upscaler::Rtx;
+        // the upscaler V and the badge turn back on: what runs, else the last one chosen in settings (or the default)
+        ups.chosen = ups.on ? ups.current()
+                     : cfg.upscaler != Upscaler::Off ? cfg.upscaler
+                     : saved.upscaler != Upscaler::Off ? saved.upscaler : Upscaler::Rtx;
 #ifndef HAVE_RTX_VSR
-        if (chosen == Upscaler::Rtx) chosen = Upscaler::PixelFlow;  // this build has no RTX VSR: no false warning
+        if (ups.chosen == Upscaler::Rtx) ups.chosen = Upscaler::PixelFlow;  // this build has no RTX VSR: no false warning
 #endif
         // live switch; false when that upscaler can't run here (no model, or no RTX VSR on this GPU/driver)
         auto set_upscaler = [&](Upscaler u) {
-            if (!worth_it) return false;
-            std::string why;  // the chosen upscaler can't run here: say why, keep what can
-            if (u == Upscaler::Rtx) {
-#ifdef HAVE_RTX_VSR
-                if (!rtx_tried) rtx_tried = true, rtx_ok = rtx.open(w, h, nw * s, nh * s, st);
-#endif
-                if (!rtx_ok) why = "NVIDIA RTX isn't available on this GPU or driver";
-            } else if (u == Upscaler::PixelFlow && !have_pxf) {
-                why = !model_there                ? "Pixel Flow needs your own trained model (vsr.onnx)"
-                      : probe.engine == Engine::None ? "Pixel Flow needs TensorRT for RTX: Download in Settings > Upscaling"
-                                                  : "Pixel Flow: the model couldn't be loaded (see the log)";
-#ifdef HAVE_RTX_VSR
-                if (!rtx_tried) rtx_tried = true, rtx_ok = rtx.open(w, h, nw * s, nh * s, st);  // the fallback
-#endif
-            }
-            have_vsr = have_pxf || rtx_ok;
-            if (!why.empty()) u = u == Upscaler::Rtx && have_pxf ? Upscaler::PixelFlow
-                                 : u == Upscaler::PixelFlow && rtx_ok ? Upscaler::Rtx : Upscaler::Off;
-            const bool ok = why.empty();
-            if (u != Upscaler::Off) chosen = u;
-            vsr_on = u != Upscaler::Off, use_rtx = u == Upscaler::Rtx;
+            if (!ups.worth_it) return false;
+            const std::string why = ups.set(u);  // the chosen upscaler can't run here: say why, keep what can
             reset = true, step |= paused, drop_ahead();  // paused: show the change now
             if (paused && media.finished()) seek(pos);   // at the end no frame is queued: decode the last one again
-            vsr_desc = describe_vsr();
-            post(ICON_SPARKLES, !ok          ? why
-                                : !vsr_on   ? std::string("VSR off")
-                                : use_rtx   ? "NVIDIA RTX, " + std::to_string(s) + "x"
-                                            : "Pixel Flow, " + std::to_string(s) + "x",
-                 -1, ok ? 1 : 2);
-            return ok;
+            post(ICON_SPARKLES, !why.empty() ? why
+                                : !ups.on    ? std::string("VSR off")
+                                             : (ups.rtx ? "NVIDIA RTX, " : "Pixel Flow, ") + std::to_string(s) + "x",
+                 -1, why.empty() ? 1 : 2);
+            return why.empty();
         };
-        auto toggle_vsr = [&] { set_upscaler(vsr_on ? Upscaler::Off : chosen); };  // V, the badge: not saved
+        auto toggle_vsr = [&] { set_upscaler(ups.on ? Upscaler::Off : ups.chosen); };  // V, the badge: not saved
         double seek_to = NAN;  // a key seek whose frame isn't shown yet: the next key seek builds on it
         auto key_seek = [&](double dt) {  // the seek bar shows its own position, so only keys post a notice
             double t = std::fmax(0, (std::isnan(seek_to) ? pos : seek_to) + dt);
@@ -553,7 +483,7 @@ int main(int argc, char** argv) {
         Job* const jobs[] = {&addon_job, &rtx_job, &tr_job, &ex_job, &count_job, &upd_job};
         auto restart_with = [&](std::vector<std::string> args, const std::string& video) {
             for (Job* j : jobs) j->stop();  // cancelled (partial files deleted), not cut off by the restart
-            vsr.save_cache();  // _execv skips destructors: TensorRT for RTX's compiled kernels, for the next start
+            ups.save_cache();  // _execv skips destructors: TensorRT for RTX's compiled kernels, for the next start
             if (cfg.remember_position) save_position();
             if (volume_unsaved) save_settings(settings_file(), saved);
             fprintf(stderr, "reopening: %s\n", video.c_str());
@@ -582,7 +512,7 @@ int main(int argc, char** argv) {
         // the window size depend on the video, so a fresh start is the simple, safe way to switch.
         // how this run plays now, for a restart; keep_screen: stay on this monitor (else the saved one)
         auto live_now = [&](bool keep_screen) {
-            LiveState l{(SDL_GetWindowFlags(win) & SDL_WINDOW_FULLSCREEN) != 0, have_vsr && !vsr_on, vsr_on && !use_rtx,
+            LiveState l{(SDL_GetWindowFlags(win) & SDL_WINDOW_FULLSCREEN) != 0, ups.can_upscale() && !ups.on, ups.on && !ups.rtx,
                         cfg.cpu_decode};
             for (size_t i = 0; keep_screen && i < screen_ids.size(); i++)
                 if (screen_ids[i] == screen_id) l.screen = (int)i + 1;
@@ -861,39 +791,26 @@ int main(int argc, char** argv) {
 
             // Prepare a frame up to one frame early (VSR on). A second one only once the first is due, so it's
             // shown in this same pass: the network's two output buffers then never overwrite the picture on screen.
-            double lead = vsr_on && !paused && media.fps() > 0 ? 1 / media.fps() : 0;
-            bool slot = ahead.empty() || (vsr_on && ahead.size() == 1 && ahead.front().pts <= clock());
+            double lead = ups.on && !paused && media.fps() > 0 ? 1 / media.fps() : 0;
+            bool slot = ahead.empty() || (ups.on && ahead.size() == 1 && ahead.front().pts <= clock());
             AVFrame* f;
             double pts;
             if (slot && (!paused || step) && media.take_due(clock(), lead, step && ahead.empty(), f, pts)) {
                 if (f->width == w && f->height == h) {
-                    Prepared p{f, pts, nullptr, w, h, vsr_on, {}};
+                    Prepared p{f, pts, nullptr, w, h, ups.on, {}};
                     for (auto& e : p.ev) cudaEventCreate(&e);
-                    __half* in = shrink ? full : have_pxf ? vsr.input() : plain;
+                    __half* in = ups.frame();
                     Uint64 u0 = SDL_GetTicksNS();
                     cudaEventRecord(p.ev[0], st);
                     YuvFrame yuv = media.to_gpu(f, st);
                     diag.upload.add((SDL_GetTicksNS() - u0) / 1e6);
                     yuv_to_rgb(yuv, in, st);
-                    if (vsr_on && shrink && !use_rtx) shrink_rgb(full, w, h, vsr.input(), nw, nh, st);
                     cudaEventRecord(p.ev[1], st);
+                    p.out = ups.run(reset, p.w, p.h);
+                    reset = false;
 #ifdef HAVE_RTX_VSR
-                    if (vsr_on && use_rtx && !(p.out = rtx.run(in))) {  // full-size input
-                        use_rtx = rtx_ok = false;  // NVIDIA's upscaler failed: Pixel Flow from here on, if any
-                        chosen = Upscaler::PixelFlow;
-                        have_vsr = vsr_on = have_pxf;
-                        fprintf(stderr, have_pxf ? "VSR: NVIDIA RTX failed, switching to Pixel Flow\n"
-                                                 : "VSR: NVIDIA RTX failed, playing without upscaling\n");
-                        vsr_desc = describe_vsr();
-                        if (shrink) shrink_rgb(full, w, h, vsr.input(), nw, nh, st);
-                    }
-                    if (vsr_on && use_rtx) {
-                        p.w = nw * s, p.h = nh * s;
-                        if (collecting && !paused) col.add(in, p.out, pts);
-                    } else
+                    if (ups.on && ups.rtx && collecting && !paused) col.add(in, p.out, pts);
 #endif
-                    if (vsr_on) p.out = vsr.run(reset), p.w = nw * s, p.h = nh * s, reset = false;
-                    else p.out = in;
                     cudaEventRecord(p.ev[2], st);
                     ahead.push_back(p);
                 } else {
@@ -927,33 +844,29 @@ int main(int argc, char** argv) {
                 ImGui::NewFrame();
                 bool full = SDL_GetWindowFlags(win) & SDL_WINDOW_FULLSCREEN;
                 if (shown && !named) named = true, post(nullptr, std::filesystem::path(path).filename().string(), -1, 2);
-                UiState us{pos, dur, now(), last_mouse, paused, have_vsr, vsr_on, full, show_info, volume, info, recent,
+                UiState us{pos, dur, now(), last_mouse, paused, ups.can_upscale(), ups.on, full, show_info, volume, info, recent,
                            ui_scale(ImGui::GetIO().DisplaySize.x, ImGui::GetIO().DisplaySize.y, window_screen_h()),
-                           notice, s, use_rtx};
+                           notice, s, ups.rtx};
                 us.settings_open = settings_open;
                 us.settings = cfg;
-                us.settings.upscaler = !vsr_on ? Upscaler::Off : use_rtx ? Upscaler::Rtx : Upscaler::PixelFlow;
+                us.settings.upscaler = ups.current();
                 us.settings.cpu_decode = cfg.cpu_decode || !media.nvdec();
                 us.screens = monitors;
                 for (size_t i = 0; i < screen_ids.size(); i++) {
                     if (screen_ids[i] == screen_id) us.screen_index = (int)i;
                     if (screen_ids[i] == SDL_GetDisplayForWindow(win)) us.playing_on = (int)i;
                 }
-#ifdef HAVE_RTX_VSR
-                us.rtx_available = worth_it && (!rtx_tried || rtx_ok);  // not tried yet: offered, opened on first use
-#endif
-                us.vsr_available = have_vsr || us.rtx_available;
-                us.pxf_available = have_pxf;
-                us.pxf_why = !model_there ? "No Pixel Flow model: train your own (vsr.onnx)"
-                             : probe.engine == Engine::None ? "Needs TensorRT for RTX: Download in Settings > Upscaling"
-                                                         : "The model couldn't be loaded (see the log)";
+                us.rtx_available = ups.rtx_available();  // not tried yet: offered, opened on first use
+                us.vsr_available = ups.can_upscale() || us.rtx_available;
+                us.pxf_available = ups.have_pxf;
+                us.pxf_why = ups.pxf_why();
                 us.nvdec_available = media.nvdec() || cfg.cpu_decode;  // CPU chosen: NVDEC wasn't even tried
-                if (!worth_it) us.vsr_unavailable = "the video already fills the screen";
-                else if (!have_pxf && !us.rtx_available)
-                    us.vsr_unavailable = "NVIDIA RTX VSR isn't available here, and " + us.pxf_why;
+                if (!ups.worth_it) us.vsr_unavailable = "the video already fills the screen";
+                else if (!ups.have_pxf && !us.rtx_available)
+                    us.vsr_unavailable = "NVIDIA RTX VSR isn't available here. " + us.pxf_why;
                 us.build = OPEN_PLAYER_BUILD;
                 us.versions = {probe.engine_line(),
-                               probe.trt_line(), rtx_vsr_line(rtx_tried, rtx_ok), driver_line()};
+                               probe.trt_line(), ups.rtx_line(), driver_line()};
                 us.trt_addon = probe.trt_from == TrtFrom::AddOn, us.trt_loaded = probe.trt_from != TrtFrom::None;
                 us.own_folder = probe.trt_from == TrtFrom::UserFolder || (probe.engine == Engine::Rtx && !saved.rtx_folder.empty() && !rtx_from_addon());
                 us.rtx_addon = addon_installed(TRT_RTX_ADDON);
@@ -1158,7 +1071,7 @@ int main(int argc, char** argv) {
                 if (serial != keep_serial || keep_from < 0)
                     keep_serial = serial, keep_from = now(), keep = {}, keep_ms = 0, keep_n = 0;
                 if (now() - keep_from < 5) keep = {}, keep_ms = 0, keep_n = 0;  // catching up after a start or seek
-                else if (vsr_on && !use_rtx && !paused && !keep_gave_up) {
+                else if (ups.on && !ups.rtx && !paused && !keep_gave_up) {
                     keep.window_s += 1, keep.frames += diag.shown, keep.dropped += dropped;
                     keep_ms += diag.vsr.sum, keep_n += diag.vsr.n;
                     keep.since_start = now() - keep_from;
@@ -1180,7 +1093,7 @@ int main(int argc, char** argv) {
                          "GPU      %s (%s)\nDecode   %s\nVideo    %dx%d @ %.2f fps\nScreen   %dx%d\n"
                          "VSR      %s%s\nShown    %d fps, %d dropped\nNetwork  %.1f ms per frame\nUI       %.2f ms per pass (max %.2f)",
                          disp.gpu_name(), disp.zero_copy() ? "zero-copy" : "CPU copy", media.decode_desc().c_str(), w, h,
-                         media.fps(), screen_w, screen_h, vsr_desc.c_str(), have_vsr && !vsr_on ? " (switched off)" : "",
+                         media.fps(), screen_w, screen_h, ups.describe().c_str(), ups.can_upscale() && !ups.on ? " (switched off)" : "",
                          diag.shown, dropped, diag.vsr.mean(), diag.ui.mean(), diag.ui.max);
                 if (info != buf) info = buf, dirty |= show_info && paused;
                 if (stats && !info_done && !media.decode_desc().empty()) {
@@ -1188,7 +1101,7 @@ int main(int argc, char** argv) {
                            "\"screen\":\"%dx%d\",\"window_on_planned_screen\":%s,\"vsr\":\"%s\",\"tensorrt\":\"%s\"}\n",
                            disp.gpu_name(), disp.zero_copy() ? "zero-copy" : "CPU copy", media.decode_desc().c_str(),
                            w, h, media.fps(), screen_w, screen_h,
-                           SDL_GetDisplayForWindow(win) == screen_id ? "true" : "false", vsr_desc.c_str(),
+                           SDL_GetDisplayForWindow(win) == screen_id ? "true" : "false", ups.describe().c_str(),
                            probe.trt_from == TrtFrom::None ? "none" : probe.trt_version.c_str());
                     info_done = true;
                 }
@@ -1196,7 +1109,7 @@ int main(int argc, char** argv) {
                     size_t free_b = 0, total_b = 0;
                     cudaMemGetInfo(&free_b, &total_b);
                     diag.report(pos, media.fps(), dropped, media.audio_buffered(), (total_b - free_b) / 1048576.0,
-                                vsr_on, paused);
+                                ups.on, paused);
                 } else {
                     diag = Diag();
                 }
@@ -1210,8 +1123,6 @@ int main(int argc, char** argv) {
         drop_ahead();
         for (auto& e : rgba_ev) cudaEventDestroy(e);
         cudaStreamDestroy(ds);
-        cudaFree(plain);
-        cudaFree(full);
         fprintf(stderr, "shown %d frames, stopped at %s\n", frames_shown, clock_text(pos).c_str());
         rc = 0;
     }
