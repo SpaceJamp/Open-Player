@@ -10,6 +10,7 @@
 #include "check.h"
 #include "collect.h"
 #include "logfile.h"
+#include "paths.h"
 #include "settings.h"
 #include "training_addon.h"
 #include "training_run.h"
@@ -26,7 +27,7 @@ int run_selftests() {
     int fails = 0;
     {
         ScopedEnv config("XDG_CONFIG_HOME", (root / "config").string()), data("XDG_DATA_HOME", (root / "data").string());
-        for (int (*test)() : {ui_selftest, settings_selftest, log_selftest, update_selftest, trt_loader_selftest,
+        for (int (*test)() : {paths_selftest, ui_selftest, settings_selftest, log_selftest, update_selftest, trt_loader_selftest,
                               addon_selftest, training_addon_selftest, training_run_selftest, captions_selftest,
                               collect_selftest})
             fails += test();

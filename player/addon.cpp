@@ -1,4 +1,5 @@
 #include "addon.h"
+#include "paths.h"
 #include "check.h"
 
 #include <cstdio>

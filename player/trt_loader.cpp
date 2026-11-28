@@ -1,4 +1,5 @@
 #include "trt_loader.h"
+#include "paths.h"
 #include "check.h"
 #include "rtx_backend.h"
 
@@ -24,50 +25,12 @@
 
 namespace fs = std::filesystem;
 
-static fs::path exe_dir() {
-#ifdef _WIN32
-    wchar_t p[MAX_PATH * 4];
-    DWORD n = GetModuleFileNameW(nullptr, p, (DWORD)std::size(p));
-    return fs::path(std::wstring(p, n)).parent_path();
-#else
-    std::error_code ec;
-    return fs::read_symlink("/proc/self/exe", ec).parent_path();
-#endif
-}
-
 std::vector<std::string> tensorrt_candidates(const std::string& user_folder, const std::string& addon,
                                              const std::string& exe) {
     std::vector<std::string> out;
     for (const auto& d : {user_folder, addon, exe})
         if (!d.empty()) out.push_back(d);
     return out;
-}
-
-std::string user_data_dir() {
-    const char* xdg = getenv("XDG_DATA_HOME");  // also on Windows: the tests point it at a temp folder
-#ifdef _WIN32
-    if (xdg && *xdg) return (fs::u8path(xdg) / "Open Player").u8string();
-    // the real Local AppData folder from Windows, never a relative "." (that could be a video's folder)
-    PWSTR local = nullptr;
-    fs::path base = SUCCEEDED(SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &local)) ? fs::path(local)
-                                                                                                : fs::temp_directory_path();
-    CoTaskMemFree(local);
-    return (base / "Open Player").u8string();
-#else
-    const char* home = getenv("HOME");
-    return ((xdg && *xdg ? fs::path(xdg) : fs::path(home ? home : ".") / ".local" / "share") / "open-player").string();
-#endif
-}
-
-std::string addon_dir() { return (fs::u8path(user_data_dir()) / "tensorrt").u8string(); }
-std::string rtx_addon_dir() { return (fs::u8path(user_data_dir()) / "tensorrt-rtx").u8string(); }
-std::string training_addon_dir() { return (fs::u8path(user_data_dir()) / "training").u8string(); }
-std::string training_work_dir() { return (fs::u8path(user_data_dir()) / "training-work").u8string(); }
-std::string program_dir() { return exe_dir().u8string(); }
-
-bool installed_copy() {
-    std::error_code ec;
-    return fs::exists(exe_dir() / "installed.txt", ec);
 }
 
 std::string trt_line(TrtFrom from, const std::string& version, const std::string& why_not) {
@@ -86,7 +49,7 @@ static std::string dotted(int v) {  // major*10000 + minor*100 + patch
 TrtFrom load_tensorrt(const std::string& user_folder, std::string& version, std::string& why_not) {
 #ifdef _WIN32
     const TrtFrom kinds[] = {TrtFrom::UserFolder, TrtFrom::AddOn, TrtFrom::NextToExe};
-    const std::string dirs[] = {user_folder, addon_dir(), exe_dir().u8string()};
+    const std::string dirs[] = {user_folder, addon_dir(), program_dir()};
     why_not = "not installed";
     for (int i = 0; i < 3; i++) {
         if (dirs[i].empty()) continue;
@@ -133,7 +96,7 @@ std::string rtx_vsr_line(bool tried, bool available) {
     wchar_t path[MAX_PATH * 4];
     HMODULE m = GetModuleHandleW(L"nvngx_vsr.dll");
     DWORD n = m ? GetModuleFileNameW(m, path, (DWORD)std::size(path)) : 0;
-    std::wstring file = n ? std::wstring(path, n) : (exe_dir() / "nvngx_vsr.dll").wstring();
+    std::wstring file = n ? std::wstring(path, n) : (fs::u8path(program_dir()) / "nvngx_vsr.dll").wstring();
     std::string ver = "unknown version";
     DWORD dummy = 0, size = GetFileVersionInfoSizeW(file.c_str(), &dummy);
     std::vector<char> buf(size);
@@ -195,7 +158,7 @@ bool load_trt_rtx(const std::string& user_folder, std::string& version, int& min
     why_not = rtx_minors().empty() ? "this build has no TensorRT for RTX" : "not installed";
 #ifdef _WIN32
     for (int m : rtx_minors())  // newest first: a 1.8 you chose wins over the 1.7 add-on
-        for (const std::string& dir : {user_folder, rtx_addon_dir(), exe_dir().u8string()}) {
+        for (const std::string& dir : {user_folder, rtx_addon_dir(), program_dir()}) {
             if (dir.empty()) continue;
             const fs::path d = fs::u8path(dir);
             std::error_code ec;

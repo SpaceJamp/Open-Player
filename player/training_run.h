@@ -29,7 +29,6 @@ bool training_alive();  // the player's run (run.txt) is still going
 bool status_current(const TrainingStatus& t, long long started);
 
 void request_stop();                    // writes training.stop; train.py saves and exits at its next step
-std::string stop_file();                // training.stop, next to training.json
 bool own_run(const TrainingStatus& t);  // t is the player's own run (its out is training_work_dir()\vsr.pt)
 std::string train_log();                // training_work_dir()\train.log
 bool has_checkpoint();                  // training_work_dir()\vsr.pt exists

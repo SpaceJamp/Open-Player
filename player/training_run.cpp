@@ -1,4 +1,5 @@
 #include "training_run.h"
+#include "paths.h"
 #include "check.h"
 
 #include <cstdio>
@@ -165,8 +166,6 @@ bool training_alive() {
 }
 
 bool status_current(const TrainingStatus& t, long long started) { return t.updated >= started; }
-
-std::string stop_file() { return (fs::path(training_file()).parent_path() / "training.stop").string(); }
 
 void request_stop() {
     std::error_code ec;

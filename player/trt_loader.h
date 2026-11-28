@@ -30,14 +30,7 @@ void* rtx_parser_module();  // its ONNX parser DLL
 std::string engine_cache_name(const std::string& onnx, int w, int h, Engine e, int rtx_minor);
 // "Pixel Flow engine: TensorRT 11.5.0 (add-on)" / "... TensorRT for RTX 1.7.1" / "... none (...)"
 std::string engine_line(Engine e, const std::string& full_line, const std::string& rtx_version, const std::string& rtx_why);
-std::string user_data_dir();  // %LOCALAPPDATA%\Open Player (Linux: ~/.local/share/open-player): the user's model
-std::string training_addon_dir();  // user_data_dir()\training: the Training add-on (Python, PyTorch, FFmpeg)
-std::string training_work_dir();   // user_data_dir()\training-work: the player's own training run
-std::string program_dir();         // the folder open-player.exe is in
-std::string addon_dir();     // user_data_dir()\tensorrt
 bool rtx_from_addon();  // the loaded TensorRT for RTX is the add-on's (not your folder's)
-std::string rtx_addon_dir();  // user_data_dir()\tensorrt-rtx: the TensorRT for RTX add-on
-bool installed_copy();        // installed by the installer (installed.txt next to the program)
 
 // "NVIDIA RTX VSR: <nvngx_vsr.dll version> (SDK API 1.5.0)"; ", not in use" when not opened; why not when it failed
 std::string rtx_vsr_line(bool tried, bool available);

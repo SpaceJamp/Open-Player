@@ -1,5 +1,5 @@
 #include "rtx_vsr.h"
-#include "theme.h"  // exe_path
+#include "paths.h"
 
 #include <cuda.h>
 #include <nvsdk_ngx.h>

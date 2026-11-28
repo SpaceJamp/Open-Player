@@ -1,4 +1,5 @@
 #include "settings.h"
+#include "paths.h"
 #include "check.h"
 
 #include <algorithm>
@@ -110,10 +111,6 @@ bool save_settings(const std::string& file, const Settings& s) {
     return !moved;
 }
 
-std::string settings_file() {
-    return (std::filesystem::path(recent_file()).parent_path() / "settings.txt").string();
-}
-
 static std::string name_size(const ScreenInfo& s) { return s.name + " " + std::to_string(s.w) + "x" + std::to_string(s.h); }
 
 static constexpr size_t POSITIONS_MAX = 200;
@@ -168,10 +165,6 @@ double resume_point(const Positions& p, const std::string& path, double dur) {
     for (auto& [t, f] : p)
         if (f == path) return t >= 10 && (dur <= 0 || t < dur - 30) ? t : -1;
     return -1;
-}
-
-std::string positions_file() {
-    return (std::filesystem::path(recent_file()).parent_path() / "positions.txt").string();
 }
 
 // training.json: one flat object of strings, numbers and null (nested values are skipped); strict, small
@@ -261,10 +254,6 @@ bool parse_training_status(const std::string& j, TrainingStatus& out) {
 }
 
 bool training_stale(const TrainingStatus& t, long long now) { return t.state == "training" && now - t.updated > 300; }
-
-std::string training_file() {
-    return (std::filesystem::path(recent_file()).parent_path() / "training.json").string();
-}
 
 std::string screen_key(const std::vector<ScreenInfo>& screens, int i) {
     std::string k = name_size(screens[i]);

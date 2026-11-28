@@ -1,4 +1,5 @@
 #include "ui.h"
+#include "paths.h"
 #include "check.h"
 
 #include <algorithm>
@@ -56,18 +57,6 @@ void save_recent(const std::string& file, const std::vector<std::string>& list) 
     fs::create_directories(fs::path(file).parent_path(), ec);
     std::ofstream out(file);
     for (const auto& p : list) out << p << '\n';
-}
-
-std::string recent_file() {
-    const char* xdg = getenv("XDG_CONFIG_HOME");  // also on Windows: the tests point it at a temp folder
-#ifdef _WIN32
-    const char* appdata = getenv("APPDATA");
-    fs::path base = xdg && *xdg ? fs::path(xdg) : appdata && *appdata ? fs::path(appdata) : fs::path(".");
-#else
-    const char* home = getenv("HOME");
-    fs::path base = xdg && *xdg ? fs::path(xdg) : fs::path(home ? home : ".") / ".config";
-#endif
-    return (base / "open-player" / "recent.txt").string();
 }
 
 std::string clock_text(double t) {
@@ -1155,7 +1144,6 @@ int ui_selftest() {
           (std::vector<std::string>{"open-player", "--collect", "pairs", "/b.mp4"}));
     // Windows restart: one argument each after the C runtime splits the command line again
     check(quote_arg("plain.mkv") == "plain.mkv" && quote_arg("") == "\"\"");
-    check(recent_file().rfind(getenv("XDG_CONFIG_HOME"), 0) == 0);  // the test folder, never the user's
     check(quote_arg("C:\\Videos\\My Movie (2012).mkv") == "\"C:\\Videos\\My Movie (2012).mkv\"");
     check(quote_arg("C:\\dir with space\\") == "\"C:\\dir with space\\\\\"");  // trailing backslash doubled
     check(quote_arg("say \"hi\"") == "\"say \\\"hi\\\"\"");
@@ -1550,18 +1538,6 @@ int ui_selftest() {
     // fonts and theme: missing files fall back, bundled files load with every icon present
     ImGui::CreateContext();
     check(!load_theme("/definitely/missing") && !theme_loaded());  // fallback: default font stays usable
-    {  // the assets folder: next to the program (installed), or above it (build\, build\Release\ in the repo)
-        namespace fs = std::filesystem;
-        const fs::path t = fs::temp_directory_path() / "op-assets-test";
-        std::error_code ec;
-        fs::remove_all(t, ec);
-        fs::create_directories(t / "app" / "assets"), fs::create_directories(t / "repo" / "assets");
-        fs::create_directories(t / "repo" / "build" / "Release");
-        check(fs::path(assets_dir_from(t / "app")) == (t / "app" / "assets").lexically_normal());
-        check(fs::path(assets_dir_from(t / "repo" / "build")) == (t / "repo" / "assets").lexically_normal());
-        check(fs::path(assets_dir_from(t / "repo" / "build" / "Release")) == (t / "repo" / "assets").lexically_normal());
-        fs::remove_all(t, ec);
-    }
     ImGui::DestroyContext();
     ImGui::CreateContext();
     if (std::filesystem::exists(assets_dir() + "/fonts/Inter-Medium.ttf")) {

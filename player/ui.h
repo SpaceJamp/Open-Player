@@ -11,7 +11,6 @@ std::vector<std::string> add_recent(std::vector<std::string> list, const std::st
 std::vector<std::string> existing_only(const std::vector<std::string>& list);  // drops files that no longer exist
 std::vector<std::string> load_recent(const std::string& file);               // missing or unreadable: empty
 void save_recent(const std::string& file, const std::vector<std::string>& list);  // failures are ignored
-std::string recent_file();  // $XDG_CONFIG_HOME/open-player/recent.txt, default ~/.config/open-player/recent.txt
 
 std::string clock_text(double t);
 // The screen's height / 1080, clamped to 1..2.5, so a window gets the same size controls as fullscreen; less (never

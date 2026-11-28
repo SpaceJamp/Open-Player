@@ -30,7 +30,6 @@ Settings settings_parse(const std::string& text);
 std::string settings_format(const Settings& s);
 Settings load_settings(const std::string& file);                // missing or unreadable: defaults
 bool save_settings(const std::string& file, const Settings& s);  // atomic (temp file + rename); false on failure
-std::string settings_file();                                    // settings.txt in recent_file()'s folder
 
 struct ScreenInfo {
     std::string name;
@@ -62,7 +61,6 @@ Positions positions_add(Positions p, const std::string& path, double t);  // pat
 // Where to resume path: its saved time if it's at least 10 s in and more than 30 s before the end (dur <= 0:
 // unknown, then only the 10 s rule); -1: start from the beginning.
 double resume_point(const Positions& p, const std::string& path, double dur);
-std::string positions_file();  // positions.txt next to settings.txt
 
 // train.py's progress, from training.json next to settings.txt (the Training tab)
 struct TrainingStatus {
@@ -73,6 +71,5 @@ struct TrainingStatus {
 };
 bool parse_training_status(const std::string& json, TrainingStatus& out);  // false: not a status
 bool training_stale(const TrainingStatus& t, long long now);  // "training" but silent for 5 minutes: not running
-std::string training_file();
 
 int settings_selftest();  // part of --uitest; 0 on pass
