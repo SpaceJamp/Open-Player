@@ -10,7 +10,7 @@
 class Vsr {
 public:
     ~Vsr();
-    // Loads the engine for a w x h input, building and caching it as <onnx>.<w>x<h>.engine the first time.
+    // Loads the engine for a w x h input, building and caching it (engine_cache_name()) the first time.
     // engine: the full TensorRT or TensorRT for RTX 1.<rtx_minor> (whichever trt_loader loaded).
     bool open(const std::string& onnx, int w, int h, cudaStream_t s, Engine engine = Engine::Full, int rtx_minor = -1);
     int scale() const { return scale_; }

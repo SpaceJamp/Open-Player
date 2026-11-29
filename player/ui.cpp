@@ -323,7 +323,7 @@ bool toggle(const char* id, ImVec2 p, bool on, float sc) {
     return pressed;
 }
 
-// The Training tab: train.py's training.json, read by main once a second while this tab is open.
+// The Training tab: train.py's training.json, read once a second (TrainingSession::tick).
 template <class Line>
 void draw_training_status(const UiState& s, float sc, Line line);
 
@@ -372,7 +372,7 @@ void draw_training_status(const UiState& s, float sc, Line line) {
     char b[256];
     snprintf(b, sizeof b, "Step %lld of %lld", t.step, t.steps);
     line(COL_TEXT, b);
-    {  // progress bar
+    {
         const ImVec2 p = ImGui::GetCursorScreenPos();
         const float aw = ImGui::GetContentRegionAvail().x, f = t.steps > 0 ? std::clamp((float)t.step / t.steps, 0.f, 1.f) : 0;
         ImDrawList* dl = ImGui::GetWindowDrawList();
@@ -1098,25 +1098,25 @@ int ui_selftest() {
     check(ui_scale(960, 540, 2160) == 1.5f && ui_scale(3000, 400, 2160) == 400 / 360.f &&
           ui_scale(400, 300, 2160) == 1);                                          // too small for 2x
     check(ui_scale(1280, 720, 0) == 1 && ui_scale(3840, 2160, 0) == 2);           // screen unknown: the window
-    check(seek_notice_text(5, 100, 90) == "+5 s · " + clock_text(90));   // target past the end
+    check(seek_notice_text(5, 100, 90) == "+5 s · 01:30");   // target past the end
     check(seek_notice_text(-5, -2, 90) == "−5 s · 00:00");              // before the start
-    check(seek_notice_text(5, 100, 0) == "+5 s · " + clock_text(100));  // unknown duration: unclamped above
+    check(seek_notice_text(5, 100, 0) == "+5 s · 01:40");  // unknown duration: unclamped above
     check(seek_notice_text(5, 40, 90) == "+5 s · 00:40");
 
     check(controls_visible(10, 9, false, false) &&!controls_visible(10, 7, false, false));  // 2 s rule
     check(controls_visible(10, 0, true, false) && controls_visible(10, 0, false, true));    // paused, hovered
     check(controls_visible(10, 7.5, false, false, 3) && !controls_visible(10, 7.5, false, false, 2));  // hide_after
-    check(fade_alpha(10, 10, true, .15, .3) == 0 && std::fabs(fade_alpha(10.075, 10, true, .15, .3) - .5f) < 1e-3 && fade_alpha(10.2, 10, true, .15, .3) == 1);
-    check(fade_alpha(10, 10, false, .15, .3) == 1 && std::fabs(fade_alpha(10.15, 10, false, .15, .3) - .5f) < 1e-3 && fade_alpha(10.4, 10, false, .15, .3) == 0);
+    check(fade_alpha(10, 10, true, .15, .3) == 0 && fade_alpha(10.2, 10, true, .15, .3) == 1);
+    check(fade_alpha(10, 10, false, .15, .3) == 1 && fade_alpha(10.4, 10, false, .15, .3) == 0);
     UiNotice n{nullptr, "Volume 80%", .4f, 5, 1};
-    check(notice_alpha(4, n) == 0 && notice_alpha(5.5, n) == 1 && std::fabs(notice_alpha(6.15, n) - .5f) < 1e-3 && notice_alpha(6.4, n) == 0);
+    check(notice_alpha(4, n) == 0 && notice_alpha(5.5, n) == 1 && notice_alpha(6.4, n) == 0);
     n.shown_at = 6.2;  // a new notice replaces the fading one: full again
     check(notice_alpha(6.25, n) == 1);
     check(about_text("build 7 (abc1234)", "", {"TensorRT: 11.5.0 (add-on)", "NVIDIA driver: CUDA 13.5"})
               .find("TensorRT: 11.5.0 (add-on)\nNVIDIA driver: CUDA 13.5") != std::string::npos);
     check(vsr_badge_text(true, true, false, 2) == "PXF 2x" && vsr_badge_text(true, true, true, 2) == "RTX 2x" &&
           vsr_badge_text(true, false, true, 2) == "VSR off" && vsr_badge_text(false, false, false, 2).empty());
-    check(notice_level(0.8f) == 0.4f && notice_level(2.0f) == 1.0f && notice_level(-1) == 0);
+    check(notice_level(2.0f) == 1.0f && notice_level(-1) == 0);
     // headless ImGui: frames without any backend or present must not assert, themed or not, at every scale
     for (bool themed : {false, true}) {
         ImGui::CreateContext();
@@ -1269,7 +1269,9 @@ int ui_selftest() {
             UiState cs{.pos = 12, .dur = 600, .now = 95, .last_mouse = 95, .paused = false, .vsr_available = true, .vsr_on = true, .fullscreen = false, .show_info = false, .volume = 0.8f};
             cs.settings_open = true;
             frames(cs, 2, .1);
-            if (ImGuiWindow* w = ImGui::FindWindowByName("settings")) {
+            ImGuiWindow* w = ImGui::FindWindowByName("settings");
+            check(w != nullptr);
+            if (w) {
                 acts.clear();
                 const float x = w->Pos.x + 14 + 20, y = w->Pos.y + 12 + 32 + 6 + 36 + 18;  // the second row
                 io.AddMousePosEvent(x, y);

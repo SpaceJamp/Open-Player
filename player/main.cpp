@@ -57,7 +57,6 @@
 #endif
 
 
-// --check: tries each part of the pipeline on its own and says which one is broken.
 // The connected monitors in SDL's order (index + 1 = --screen N); ids, when given, gets their SDL ids.
 static std::vector<ScreenInfo> list_screens(std::vector<SDL_DisplayID>* ids = nullptr) {
     std::vector<ScreenInfo> out;
@@ -76,6 +75,7 @@ static std::vector<ScreenInfo> list_screens(std::vector<SDL_DisplayID>* ids = nu
     return out;
 }
 
+// --check: tries each part of the pipeline on its own and says which one is broken.
 static int check(const char* model, const EngineProbe& probe) {
     printf("Open Player %s\nLog: %s\n", OPEN_PLAYER_BUILD, log_file().c_str());
     int fails = 0;
