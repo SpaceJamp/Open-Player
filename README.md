@@ -34,6 +34,16 @@ default engine). Without one, Open Player still plays video, just without upscal
 Settings > General > **Upscaler**: **NVIDIA RTX**, **Pixel Flow** or **Off**. **V** (or the badge in the control bar,
 `RTX 2x` / `PXF 2x` / `VSR off`) switches it off and on to compare, without changing the setting.
 
+| | **NVIDIA RTX** (RTX VSR) | **Pixel Flow** | **Off** |
+|---|---|---|---|
+| What it is | NVIDIA's RTX Video Super Resolution, from the graphics driver | Open Player's own upscaling network, a model you train on your own videos | No upscaler: the picture is stretched to the window |
+| How it works | Each frame on its own | Each frame together with the one before it and its upscaled result, so detail builds up over a shot (it starts over at a scene cut or a seek) | Plain resizing |
+| Needs | An NVIDIA RTX graphics card and a recent driver; nothing to download | Your trained model (`vsr.onnx`, see [Train your own Pixel Flow](#train-your-own-pixel-flow)) and an engine (below) | Nothing |
+| Speed, 1080p to 4K on an RTX 5080 | about 6 ms per frame | about 23-29 ms per frame, depending on the engine | none |
+| Good for | Any video, right away: the default | Videos like the ones you trained it on, once your model is good | Comparing, or a video that already fills the screen |
+
+No Pixel Flow model comes with the player: until you train one, Pixel Flow isn't available and NVIDIA RTX is used.
+
 **How much.** Upscaling is 2x, planned for your screen: a video as big as the screen plays as it is; one whose 2x
 would overshoot is shrunk first so 2x lands exactly on the screen (1440p on a 4K screen becomes 1080p, then 2160p);
 smaller video is doubled, then stretched to fit.
