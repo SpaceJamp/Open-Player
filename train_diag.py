@@ -105,7 +105,7 @@ def suggest(recs):
     if len(wins) >= 2:
         wait = statistics.mean(w["wait_frac"] for w in wins[-2:])
         if wait > DATA_WAIT_FRAC:
-            out.append(f"data-bound: GPU idle {wait:.0%} waiting for clips - raise --workers or crops per decode")
+            out.append(f"data-bound: GPU idle {wait:.0%} waiting for clips - raise --workers (command line) or use faster storage")
     if wins:
         base = statistics.median(w["gnorm_mean"] for w in wins[-10:])
         spike = max(w["gnorm_max"] for w in wins[-3:])
@@ -117,7 +117,7 @@ def suggest(recs):
     if vals:
         v = vals[-1]
         if v["since_best"] >= PLATEAU_EVALS:
-            out.append(f"plateau: no val gain in {v['since_best']} evals - lower LR or add varied data")
+            out.append(f"plateau: no val gain in {v['since_best']} evals - add more varied videos")
         if v.get("train_gain") is not None and v["train_gain"] - v["gain"] > OVERFIT_DB:
             out.append(f"overfitting: train gain exceeds val by {v['train_gain'] - v['gain']:.1f} dB - add data/augmentation")
         mean = statistics.mean(c["gain"] for c in v["clips"])

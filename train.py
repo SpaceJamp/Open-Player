@@ -342,7 +342,7 @@ def main():
     if a.crop % (a.scale * 8):  # the low-res crop must split into the 8x8 blocks of the compression step
         raise SystemExit(f"--crop must be a multiple of {a.scale * 8}")
 
-    RUN["out"] = str(Path(a.out).resolve())
+    RUN["out"] = str(Path(a.out).absolute())  # as the player wrote it: resolve() would follow links it doesn't
     if a.more is not None and (not a.resume or a.more < 1):
         raise SystemExit("--more needs --resume and a number of steps above 0")
     if a.more_if_done is not None and (not a.resume or a.more_if_done < 1 or a.more):
@@ -406,6 +406,9 @@ def main():
         teacher = load(a.teacher, dev).requires_grad_(False).to(memory_format=torch.channels_last)
         if teacher.scale != s:
             raise SystemExit(f"{a.teacher} upscales {teacher.scale}x, this model {s}x")
+    # before the slow setup (probing every video, the validation set): a Stop meanwhile must still count
+    stop_file = status_file().with_name("training.stop")
+    stop_file.unlink(missing_ok=True)  # one left from an earlier run must not stop this one
     clips = Clips(a.videos, a.frames, a.crop)
     out = Path(a.out)
     val_lr, val_hr, new_set = validation_set(clips, s, out.with_suffix(".val.pt"))
@@ -417,9 +420,7 @@ def main():
 
     dg = Diag(out.with_suffix(".diag.jsonl"), fresh=new_set)  # train_diag.py: <out>.diag.jsonl and `suggest:` lines
 
-    status = {"state": "training", "steps": a.steps, "out": str(out.resolve())}  # the player's Training tab
-    stop_file = status_file().with_name("training.stop")
-    stop_file.unlink(missing_ok=True)  # one left from an earlier run must not stop this one
+    status = {"state": "training", "steps": a.steps, "out": RUN["out"]}  # the player's Training tab
 
     def check(step):
         nonlocal best

@@ -133,6 +133,13 @@ with tempfile.TemporaryDirectory() as d:
         if old is None: del os.environ["XDG_CONFIG_HOME"]
         else: os.environ["XDG_CONFIG_HOME"] = old
 
+# the player counts the videos in the Training tab's folder by train.py's extensions
+import re  # noqa: E402
+cpp = (Path(train.__file__).parent / "player" / "training_run.cpp").read_text(encoding="utf-8")
+assert set(re.search(r"exts\[\] = \{([^}]*)\}", cpp).group(1).replace('"', "").replace(" ", "").split(",")) == train.VIDEO_EXT
+# model.py's own checks: the warp, the lean size, loading older checkpoints
+subprocess.run([sys.executable, str(Path(train.__file__).with_name("model.py"))], check=True)
+
 # --pairs: the player's --collect files (format in player/collect.h) read back as low-res frames and their upscale
 with tempfile.TemporaryDirectory() as d:
     lr8 = np.random.randint(0, 256, (2, 3, 4, 6), np.uint8)
