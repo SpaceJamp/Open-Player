@@ -55,6 +55,11 @@ add_custom_target(build_info ALL
 add_dependencies(open-player build_info)
 # TRT_RTX_EACH(X): X(minor) for each TensorRT for RTX SDK this build compiles in (filled in below on Windows)
 set(_rtx_each "")
+# tests/training_status.json, as train.py writes it: training_run's selftest parses exactly that (train_check.py checks
+# train.py writes those fields)
+file(READ ${CMAKE_CURRENT_SOURCE_DIR}/../tests/training_status.json _training_status)
+file(CONFIGURE OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/training_status_example.h
+     CONTENT "inline constexpr const char* TRAINING_STATUS_EXAMPLE = R\"json(${_training_status})json\";\n")
 target_include_directories(open-player PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
 target_link_libraries(open-player PRIVATE ${CMAKE_DL_LIBS} CUDA::cuda_driver Vulkan::Vulkan SDL3::SDL3 ffmpeg ${NVINFER} ${NVONNXPARSER})
 if(WIN32)

@@ -27,12 +27,11 @@ class HROnly(torch.nn.Module):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("weights", nargs="?", default="vsr.pt")
-    ap.add_argument("--fp32", action="store_true", help="export fp32 instead of fp16 (for checking on CPU)")
     a = ap.parse_args()
     out = Path(a.weights).with_suffix(".onnx")
 
     m = load(a.weights, "cpu").float()
-    s, dt = m.scale, torch.float32 if a.fp32 else torch.float16
+    s, dt = m.scale, torch.float16
     net = HROnly(m).eval()
 
     g = torch.Generator().manual_seed(0)

@@ -232,7 +232,8 @@ class Diag:
         self._reset()
 
     def validation(self, model, val_lr, val_hr, s, step, unroll):
-        """Score the validation set and the recent training crops; record it; return the `suggest:` line."""
+        """Score the validation set and the recent training crops; record it. Returns the gain in dB over bilinear
+        on the validation set and the `suggest:` line."""
         v = score(model, val_lr, val_hr, s, unroll)
         train_gain = None
         if self.recent:
@@ -247,7 +248,7 @@ class Diag:
                      "since_best": self.since_best,
                      "clips": [{"name": f"clip {i}", "gain": g, "psnr": p}  # the val set doesn't record sources
                                for i, (g, p) in enumerate(zip(v["clip_gains"], v["clip_db"]))]})
-        return "suggest: " + " | ".join(suggest(self.recs))
+        return v["gain"], "suggest: " + " | ".join(suggest(self.recs))
 
     def _write(self, rec):
         self.recs.append(rec)

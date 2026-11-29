@@ -244,7 +244,6 @@ one), `--pairs DIR --pairs-weight W` (learn from RTX VSR). A resumed run keeps i
 128 px crop next to RTX VSR's 2x upscale of it, up to 2 GB), then train with `--pairs pairs`.
 
 [upscale.py](upscale.py) upscales a file without the player (`py upscale.py in.mp4 -o out.mp4`);
-[panel.py](panel.py) is an older control panel for training and playing (Linux-first).
 
 ## Tests
 

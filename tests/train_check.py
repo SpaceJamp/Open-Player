@@ -18,6 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import os  # noqa: E402
 os.environ["XDG_CONFIG_HOME"] = tempfile.mkdtemp(prefix="op-train-check-")
 import train  # noqa: E402
+import train_diag  # noqa: E402
 from model import VSR  # noqa: E402
 
 torch.manual_seed(0)
@@ -85,9 +86,9 @@ class Bilinear:
 
 val_hr = (torch.rand(3, 4, 3, 64, 64) * 255).byte()
 val_lr = train.make_lr(val_hr.float() / 255, 2, torch.Generator().manual_seed(1)).half()
-same = train.validate(Bilinear(), val_lr, val_hr, 2)
+same = train_diag.score(Bilinear(), val_lr, val_hr, 2, train.unroll)["gain"]
 assert abs(same) < 1e-6, same
-gain = train.validate(VSR(2, 16, 2).to(memory_format=torch.channels_last), val_lr, val_hr, 2)  # real net runs
+gain = train_diag.score(VSR(2, 16, 2).to(memory_format=torch.channels_last), val_lr, val_hr, 2, train.unroll)["gain"]  # real net runs
 assert math.isfinite(gain), gain
 
 # validation set: made once from held-out videos, reused unchanged after a video is added, refused if --crop changes
@@ -173,7 +174,8 @@ assert w == [1.0, 1 / 3, 1 / 3, 1 / 3], w
 dh, dl = torch.rand(2, 3, 3, 32, 32), torch.rand(2, 3, 3, 16, 16)
 student, teacher = VSR(2, 8, 1), VSR(2, 8, 1)
 souts, _ = train.unroll(student, dl)
-touts = train.teacher_outputs(teacher, dl)
+with torch.no_grad():
+    touts = train.unroll(teacher, dl)[0]
 plain = train.pixel_loss(souts, dh)
 assert torch.equal(train.pixel_loss(souts, dh, touts, 0.0), plain), "W=0 must equal the plain loss"
 assert not torch.equal(train.pixel_loss(souts, dh, touts, 0.5), plain)
@@ -213,10 +215,14 @@ if torch.cuda.is_available() and shutil.which("ffmpeg"):  # train.py trains on c
             if line.startswith("step 100 "):
                 # the status is written every 2 s, not only every 100 steps: within 3 s it is past step 100
                 time.sleep(3)
-                fresh = json.loads(status.read_text())["step"]
+                live = json.loads(status.read_text())
+                fresh = live["step"]
                 stop.write_text("")
         p.wait(timeout=120)
         assert fresh > 100, fresh
+        # what the player parses (player/training_run.cpp's test reads tests/training_status.json): the same fields
+        example = json.loads((Path(__file__).parent / "training_status.json").read_text(encoding="utf-8"))
+        assert set(live) == set(example), set(live) ^ set(example)
         assert p.returncode == 0 and json.loads(status.read_text())["state"] == "stopped" and not stop.exists()
         assert 100 <= torch.load(f"{d}/stop.pt")["step"] < 100000
         # --more: another N steps on a finished model, its schedule over the new N only
@@ -322,15 +328,13 @@ with tempfile.TemporaryDirectory() as d:
         gn = torch.nn.utils.clip_grad_norm_(tiny.parameters(), 1.0)
         opt.step()
         dg.end(step, loss, gn, 1e-4)
-    line = dg.validation(tiny, vlr, vhr, 2, 4, train.unroll)
-    assert line.startswith("suggest: "), line
+    gain, line = dg.validation(tiny, vlr, vhr, 2, 4, train.unroll)
     recs = [json.loads(x) for x in dpath.read_text().splitlines()]
     assert [r["type"] for r in recs] == ["window", "window", "val"], recs
     assert recs[0]["step"] == 2 and recs[0]["gnorm_max"] >= recs[0]["gnorm_mean"] > 0 and math.isfinite(recs[0]["loss"])
     v = recs[2]
-    assert len(v["clips"]) == 2 and v["clips"][0]["name"] == "clip 0" and math.isfinite(v["gain"]) and "train_gain" in v
-    assert abs(v["gain"] - train.validate(tiny, vlr, vhr, 2)) < 1e-3, "diag score disagrees with train.validate"
-    assert "suggest:" in td.summary(dpath) and "clip 0" in td.summary(dpath)
+    assert len(v["clips"]) == 2 and v["clips"][0]["name"] == "clip 0" and v["gain"] == gain and math.isfinite(gain)
+    assert "clip 0" in td.summary(dpath)
 
 # a video tagged as rotated (as phones save them) must decode to its stored pixels, not turned and scrambled
 if shutil.which("ffmpeg"):

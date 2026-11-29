@@ -11,6 +11,7 @@
 #include "training_addon.h"
 #include "trt_loader.h"
 #include "cmdline.h"
+#include "training_status_example.h"  // generated from tests/training_status.json
 
 #ifdef _WIN32
 #include <windows.h>
@@ -472,13 +473,12 @@ int training_run_selftest() {
     int fails = 0;
     {  // training.json as train.py writes it
         TrainingStatus t;
-        check(parse_training_status(
-                  "{\"state\": \"training\", \"steps\": 100000, \"out\": \"D:\\\\Tr\xc3\xa4ning\\\\vsr.pt\", \"step\": 42000, "
-                  "\"loss\": 0.0312, \"s_per_step\": 0.13, \"eta_s\": 7540.0, \"val_db\": 1.84, \"best_db\": 1.91, "
-                  "\"suggest\": \"plateau: try --fft-loss 0.1\", \"updated\": 1795300000, \"extra\": [1, 2]}",
-                  t) &&
-              t.state == "training" && t.step == 42000 && t.steps == 100000 && t.loss == 0.0312 && t.has_val &&
-              t.best_db == 1.91 && t.out == "D:\\Tr\xc3\xa4ning\\vsr.pt" && t.suggest.find("fft") != std::string::npos);
+        check(parse_training_status(TRAINING_STATUS_EXAMPLE, t) && t.state == "training" && t.step == 42000 &&
+              t.steps == 100000 && t.loss == 0.0312 && t.has_val && t.val_db == 1.84 && t.best_db == 1.91 &&
+              t.s_per_step == 0.13 && t.eta_s == 7540.0 && t.batch == 4 && t.updated == 1795300000 &&
+              t.out == "D:\\Tr\xc3\xa4ning\\vsr.pt" && t.suggest == "plateau: try --fft-loss 0.1");
+        TrainingStatus x;  // what it doesn't know (nested too) is skipped
+        check(parse_training_status("{\"state\": \"training\", \"extra\": [1, {\"a\": \"}\"}], \"step\": 7}", x) && x.step == 7);
         TrainingStatus n;
         check(parse_training_status("{\"state\": \"finished\", \"step\": 5, \"steps\": 5, \"val_db\": null}", n) &&
               !n.has_val);
