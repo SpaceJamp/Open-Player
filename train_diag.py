@@ -15,7 +15,6 @@ from pathlib import Path
 import torch
 import torch.nn.functional as F
 
-# thresholds behind the suggestions
 DATA_WAIT_FRAC = 0.25   # share of wall time blocked on the loader (mean of the last 2 windows)
 PLATEAU_EVALS = 5       # validations in a row without a new best
 OVERFIT_DB = 3.0        # train-crop gain over bilinear minus validation gain
@@ -28,7 +27,6 @@ RECENT_CLIPS = 8        # training-crop clips kept (2 from each of the last 4 ba
 
 
 def luma(x):
-    """(...,3,H,W) -> (...,1,H,W)"""
     return (x * x.new_tensor([0.299, 0.587, 0.114]).view(3, 1, 1)).sum(-3, keepdim=True)
 
 
@@ -113,9 +111,9 @@ def suggest(recs):
         spike = max(w["gnorm_max"] for w in wins[-3:])
         bad = sum(w["nonfinite"] for w in wins[-3:])
         if bad:
-            out.append(f"unstable: {bad} non-finite loss/gradient steps - lower LR or clip grads")
+            out.append(f"unstable: {bad} non-finite loss/gradient steps - lower --lr")
         elif base > 0 and spike > SPIKE_X * base:
-            out.append(f"unstable: grad-norm spikes {spike / base:.0f}x the median - lower LR or clip grads")
+            out.append(f"unstable: grad-norm spikes {spike / base:.0f}x the median - lower --lr")
     if vals:
         v = vals[-1]
         if v["since_best"] >= PLATEAU_EVALS:
@@ -126,7 +124,7 @@ def suggest(recs):
         for c in sorted((c for c in v["clips"] if c["gain"] < mean - WEAK_CLIP_DB), key=lambda c: c["gain"])[:2]:
             out.append(f"weak content: {c['name']} is {mean - c['gain']:.1f} dB below mean - add similar footage")
         if v["flicker"] > FLICKER_MAX:
-            out.append(f"flicker: output changes {v['flicker']:.4f} more per frame than the source - consider temporal loss")
+            out.append(f"flicker: output changes {v['flicker']:.4f} more per frame than the source")
         if v["flat_db"] - v["edge_db"] > EDGE_LAG_DB:
             out.append(f"edges lag: edge PSNR {v['edge_db']:.1f} dB vs flat {v['flat_db']:.1f} dB - try --fft-loss")
     return out or ["ok"]
@@ -187,7 +185,6 @@ class Diag:
         self.t0 = time.perf_counter()
 
     def next(self, it):
-        """next(it), timing how long the loader kept us waiting."""
         t = time.perf_counter()
         batch = next(it)
         self.wait += time.perf_counter() - t

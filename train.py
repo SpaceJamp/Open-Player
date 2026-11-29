@@ -22,7 +22,6 @@ SIZES = {"standard": (48, 6, True), "fast": (32, 4, True), "lean": (48, 10, Fals
 
 
 def probe(path):
-    """(width, height, duration_seconds) via ffprobe."""
     out = subprocess.run(
         ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height:format=duration",
          "-of", "json", str(path)], capture_output=True, text=True, check=True).stdout
@@ -163,7 +162,6 @@ def blocky(x, quality):
 
 
 def blur(x, sigma):
-    """Separable Gaussian blur of (N,C,h,w)."""
     r, C = max(1, math.ceil(2 * sigma)), x.shape[1]
     k = torch.exp(-torch.arange(-r, r + 1, device=x.device, dtype=x.dtype) ** 2 / (2 * sigma ** 2))
     k = k / k.sum()
@@ -211,8 +209,6 @@ def unroll(model, lr):
 
 
 def pixel_loss(outs, hr, touts=None, w=0.0):
-    """Summed L1 of the student's frames to the ground truth, or with a teacher: (1-w) of that plus w of the same
-    against the teacher's frames."""
     gt = sum(F.l1_loss(out.float(), hr[:, t]) for t, out in enumerate(outs))
     if touts is None:
         return gt
@@ -301,7 +297,7 @@ def write_status(**fields):
 
 def auto_batch(total, crop, frames):
     """Batch size for a card with total bytes of memory: 8 (the size it was tuned at) when it fits, else fewer.
-    Measured on an RTX 5080: 0.36 GiB per 8-frame 256px sample (standard size). A quarter is left free for a
+    Measured on an RTX 5080: 0.37 GiB per 8-frame 256px sample (standard size). A quarter is left free for a
     video playing beside it, 1 GiB for CUDA itself and the validation set."""
     per_sample = 0.37 * 2**30 * (crop / 256) ** 2 * frames / 8
     return min(8, max(1, int((0.75 * total - 2**30) // per_sample)))
@@ -353,7 +349,7 @@ def main():
         raise SystemExit("--more-if-done needs --resume, a number of steps above 0, and no --more")
     dev = "cuda"
     ck = torch.load(a.resume, map_location=dev) if a.resume else {}
-    def given_or(value, key, default):  # an option given on the command line wins, else the checkpoint's, else default
+    def given_or(value, key, default):
         return value if value is not None else ck.get(key, default)
     # a resumed run keeps its schedule: a different --steps or --lr would make the cosine curve jump
     a.steps, a.lr = given_or(a.steps, "steps", 100_000), given_or(a.lr, "lr", 2e-4)
