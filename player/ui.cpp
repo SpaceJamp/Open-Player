@@ -74,7 +74,7 @@ float ui_scale(float display_w, float display_h, float screen_h) {
 
 std::string seek_notice_text(double delta, double target, double dur) {
     if (dur > 0) target = std::fmin(target, dur);
-    return std::string(delta > 0 ? "+5 s" : "−5 s") + " · " + clock_text(target);
+    return (delta > 0 ? "+" : "−") + std::to_string((int)std::lround(std::fabs(delta))) + " s · " + clock_text(target);
 }
 
 bool can_open(const std::string& path) {
@@ -1101,7 +1101,7 @@ int ui_selftest() {
     check(seek_notice_text(5, 100, 90) == "+5 s · 01:30");   // target past the end
     check(seek_notice_text(-5, -2, 90) == "−5 s · 00:00");              // before the start
     check(seek_notice_text(5, 100, 0) == "+5 s · 01:40");  // unknown duration: unclamped above
-    check(seek_notice_text(5, 40, 90) == "+5 s · 00:40");
+    check(seek_notice_text(5, 40, 90) == "+5 s · 00:40" && seek_notice_text(-10, 30, 90) == "−10 s · 00:30");
 
     check(controls_visible(10, 9, false, false) &&!controls_visible(10, 7, false, false));  // 2 s rule
     check(controls_visible(10, 0, true, false) && controls_visible(10, 0, false, true));    // paused, hovered
@@ -1466,7 +1466,8 @@ int ui_selftest() {
         check(!ui_has_keyboard());
         ImGui::OpenPopup("menu");
         check(ui_has_keyboard());
-        draw_ui({12, 600, 60, 60, true, true, false, true, false, 0, "", {"/v/a.mkv", "/v/b.mkv"}});
+        draw_ui({.pos = 12, .dur = 600, .now = 60, .last_mouse = 60, .paused = true, .vsr_available = true, .vsr_on = false,
+                 .fullscreen = true, .show_info = false, .volume = 0, .recent = {"/v/a.mkv", "/v/b.mkv"}});
         ImGui::Render();
         ImGui::DestroyContext();
     }

@@ -658,7 +658,7 @@ int main(int argc, char** argv) {
                 save_prefs(), volume_saved_at = now();
             // an add-on arrived: load it by reopening, or say what went wrong (a cancel needs no word)
             if (addon_job.finished()) {
-                if (addon_job.ok) reopen("TensorRT installed: reopening...", true);
+                if (addon_job.ok && !addon_job.cancelled()) reopen("TensorRT installed: reopening...", true);
                 else if (!addon_job.cancelled()) post(ICON_X, "TensorRT: " + addon_job.error, -1, 4);
             }
             if (rtx_job.finished()) {
