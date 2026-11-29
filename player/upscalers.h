@@ -21,8 +21,9 @@ public:
     // Plans a w x h video for a screen_w x screen_h screen (0: unknown) and opens what runs first: NVIDIA RTX VSR,
     // or Pixel Flow when want_rtx is false and it can run. on: upscaling starts on. Logs what it found.
     // false: out of GPU memory.
+    // saved_choice: the upscaler chosen in settings, which V turns back on when it starts off
     bool open(int w, int h, int screen_w, int screen_h, const std::string& model, const EngineProbe& probe, bool on,
-              bool want_rtx, cudaStream_t st);
+              bool want_rtx, cudaStream_t st, Upscaler saved_choice);
 
     // the plan (fixed after open)
     int w = 0, h = 0;          // the video
@@ -38,6 +39,7 @@ public:
     bool rtx_available() const;    // RTX VSR runs, or hasn't been tried yet (it opens on first use)
     Upscaler current() const;      // Off, Rtx or PixelFlow
     std::string pxf_why() const;   // why Pixel Flow can't run here; "" when it can
+    std::string why_none() const;  // why neither can run here; "" when one can
     std::string describe() const;  // the info overlay's line: "Pixel Flow 2x, 1920x1080 -> 3840x2160"
     std::string rtx_line() const;  // "NVIDIA RTX VSR: ..." for About and the log
 

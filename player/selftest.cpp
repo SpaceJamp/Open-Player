@@ -2,6 +2,7 @@
 // folder for the whole run, so no check ever reads or writes the user's own files.
 #include "selftest.h"
 
+#include <chrono>
 #include <filesystem>
 #include <string>
 
@@ -23,7 +24,7 @@
 
 int run_selftests() {
     namespace fs = std::filesystem;
-    const fs::path root = fs::temp_directory_path() / ("op-selftest-" + std::to_string(std::rand()));  // ASCII: getenv is narrow
+    const fs::path root = fs::temp_directory_path() / ("op-selftest-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));  // ASCII: getenv is narrow
     std::error_code ec;
     fs::remove_all(root, ec);
     fs::create_directories(root / "config"), fs::create_directories(root / "data");

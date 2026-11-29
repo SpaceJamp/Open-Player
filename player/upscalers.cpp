@@ -10,7 +10,7 @@ Upscalers::~Upscalers() {
 }
 
 bool Upscalers::open(int vw, int vh, int screen_w, int screen_h, const std::string& model, const EngineProbe& probe,
-                     bool start_on, bool want_rtx, cudaStream_t st) {
+                     bool start_on, bool want_rtx, cudaStream_t st, Upscaler saved_choice) {
     w = vw, h = vh, model_ = model, probe_ = probe, st_ = st;
     // Like RTX VSR: only upscale video smaller than the screen in both directions. A 4K video on a 4K screen,
     // including 3840x1608 widescreen, would be blown up to 8K (7 fps on an RTX 5080) just to be shrunk back.
@@ -45,6 +45,10 @@ bool Upscalers::open(int vw, int vh, int screen_w, int screen_h, const std::stri
     on = start_on && can_upscale();
     if (can_upscale())
         fprintf(stderr, "VSR: %s\n", !on ? "off" : rtx ? "NVIDIA RTX Video Super Resolution" : "Pixel Flow");
+    chosen = on ? current() : saved_choice != Upscaler::Off ? saved_choice : Upscaler::Rtx;
+#ifndef HAVE_RTX_VSR
+    if (chosen == Upscaler::Rtx) chosen = Upscaler::PixelFlow;  // this build has no RTX VSR: no false warning
+#endif
     return true;
 }
 
@@ -71,6 +75,12 @@ std::string Upscalers::pxf_why() const {
     if (!model_there_) return "No Pixel Flow model: train your own (vsr.onnx)";
     if (probe_.engine == Engine::None) return "Pixel Flow needs TensorRT for RTX: Download in Settings > Upscaling";
     return "Pixel Flow couldn't load the model (see the log)";
+}
+
+std::string Upscalers::why_none() const {
+    if (!worth_it) return "the video already fills the screen";
+    if (!have_pxf && !rtx_available()) return "NVIDIA RTX VSR isn't available here. " + pxf_why();
+    return "";
 }
 
 std::string Upscalers::describe() const {

@@ -42,4 +42,8 @@ struct EngineProbe {
     std::string engine_line() const;  // "Pixel Flow engine: TensorRT 11.5.0 (add-on)" / "... TensorRT for RTX 1.7.1" / "... none (...)"
 };
 EngineProbe probe_engine(const std::string& trt_folder, const std::string& rtx_folder, const std::string& force);
+// What a folder picked in Settings holds (also in its bin\, as NVIDIA's zips unpack): the full TensorRT 11, or a
+// TensorRT for RTX this build has. dir: the folder its DLLs are in.
+enum class FolderKind { None, Full, Rtx };
+FolderKind classify_trt_folder(const std::string& picked, std::string& dir);
 int trt_loader_selftest();       // part of --uitest; 0 on pass

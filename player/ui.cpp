@@ -13,9 +13,6 @@
 #include <fstream>
 
 #include "settings.h"
-#include "logfile.h"
-#include "update.h"
-#include "trt_loader.h"
 #include "addon.h"
 #include "training_addon.h"
 #include "training_run.h"
@@ -359,11 +356,15 @@ void draw_training(const UiState& s, std::vector<UiAction>& out, float sc) {
     }
 }
 
+static bool training_running(const UiState& s) {
+    return s.training.known && s.training.status.state == "training" && !training_stale(s.training.status, s.now_unix);
+}
+
 // train.py's progress lines (training.json)
 template <class Line>
 void draw_training_status(const UiState& s, float sc, Line line) {
     const TrainingStatus& t = s.training.status;
-    const bool stale = training_stale(t, s.now_unix), running = t.state == "training" && !stale;
+    const bool stale = training_stale(t, s.now_unix), running = training_running(s);
     line(running ? COL_PLAYED : COL_TEXT, stale                     ? "Not running (no news for 5 minutes)"
                                           : running                 ? "Training"
                                           : t.state == "finished"   ? "Finished"
@@ -657,10 +658,6 @@ void draw_settings(const UiState& s, std::vector<UiAction>& out, float capsule_t
         out.push_back({UiAction::ToggleSettings});
 }
 }  // namespace
-
-static bool training_running(const UiState& s) {
-    return s.training.known && s.training.status.state == "training" && !training_stale(s.training.status, s.now_unix);
-}
 
 static Rect g_caption_rect{};
 Rect last_caption_rect() { return g_caption_rect; }

@@ -8,6 +8,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
 #include <vector>
 
 
@@ -22,6 +23,7 @@
 #endif
 
 namespace fs = std::filesystem;
+static constexpr const char* TRT_DLL = "nvinfer_11.dll";
 
 std::string EngineProbe::trt_desc() const {
     if (trt_from == TrtFrom::None)
@@ -60,13 +62,13 @@ TrtFrom load_tensorrt(const std::string& user_folder, std::string& version, std:
         if (dirs[i].empty()) continue;
         fs::path d = fs::u8path(dirs[i]);
         std::error_code ec;
-        if (!fs::exists(d / "nvinfer_11.dll", ec)) {
+        if (!fs::exists(d / TRT_DLL, ec)) {
             if (i == 0) why_not = "not found in " + dirs[i];
             continue;
         }
         // nvinfer loads its builder DLLs by name: from this folder, not the current one or PATH
         SetDllDirectoryW(d.wstring().c_str());
-        HMODULE inf = LoadLibraryExW((d / "nvinfer_11.dll").wstring().c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
+        HMODULE inf = LoadLibraryExW((d / TRT_DLL).wstring().c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
         HMODULE onnx = inf ? LoadLibraryExW((d / "nvonnxparser_11.dll").wstring().c_str(), nullptr,
                                             LOAD_WITH_ALTERED_SEARCH_PATH)
                            : nullptr;
@@ -210,6 +212,18 @@ std::string engine_cache_name(const std::string& onnx, int w, int h, Engine e, i
 }
 
 
+FolderKind classify_trt_folder(const std::string& picked, std::string& dir) {
+    std::error_code ec;
+    const fs::path p = fs::u8path(picked);
+    for (const fs::path& d : {p, p / "bin"})
+        if (fs::exists(d / TRT_DLL, ec)) return dir = d.u8string(), FolderKind::Full;
+    for (int m : rtx_minors())
+        for (const fs::path& d : {p, p / "bin"})
+            if (fs::exists(d / rtx_dll_name(m), ec) && fs::exists(d / rtx_parser_name(m), ec))
+                return dir = d.u8string(), FolderKind::Rtx;
+    return FolderKind::None;
+}
+
 int trt_loader_selftest() {
     int fails = 0;
 
@@ -242,6 +256,23 @@ int trt_loader_selftest() {
 #ifdef _WIN32
     check(rtx_minors().size() >= 1);  // the build machine has an SDK: the release must carry TensorRT for RTX
 #endif
+    {  // a picked folder: the full TensorRT (in it or its bin\) goes first; TensorRT for RTX needs its parser too
+        const fs::path f = fs::temp_directory_path() / "op-classify";
+        std::error_code ec;
+        fs::remove_all(f, ec);
+        fs::create_directories(f / "full" / "bin"), fs::create_directories(f / "rtx"), fs::create_directories(f / "half");
+        std::ofstream(f / "full" / "bin" / TRT_DLL) << "x";
+        std::string dir;
+        check(classify_trt_folder((f / "full").u8string(), dir) == FolderKind::Full && fs::path(dir) == f / "full" / "bin");
+        if (!rtx_minors().empty()) {
+            const int m = rtx_minors()[0];
+            std::ofstream(f / "rtx" / rtx_dll_name(m)) << "x", std::ofstream(f / "rtx" / rtx_parser_name(m)) << "x";
+            std::ofstream(f / "half" / rtx_dll_name(m)) << "x";
+            check(classify_trt_folder((f / "rtx").u8string(), dir) == FolderKind::Rtx && fs::path(dir) == f / "rtx");
+        }
+        check(classify_trt_folder((f / "half").u8string(), dir) == FolderKind::None);
+        fs::remove_all(f, ec);
+    }
     {  // nothing installed (a temp data folder): not loaded, and says why
         ScopedEnv data_home("XDG_DATA_HOME", (fs::temp_directory_path() / "op-rtx-none").string());
         std::string ver, why;

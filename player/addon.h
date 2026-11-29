@@ -38,6 +38,7 @@ struct Addon {
 };
 
 extern const Addon TENSORRT_ADDON;  // NVIDIA's TensorRT 11.5 runtime (pypi.nvidia.com, no login)
+inline constexpr int TRT_RTX_ADDON_MINOR = 7;  // the TensorRT for RTX version its wheel carries (1.7)
 extern const Addon TRT_RTX_ADDON;   // NVIDIA's public TensorRT for RTX runtime: Pixel Flow's engine without TensorRT
 
 uint64_t download_size(const Addon& a);

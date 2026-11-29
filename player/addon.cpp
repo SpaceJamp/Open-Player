@@ -41,7 +41,7 @@ const Addon TRT_RTX_ADDON = {
     {{"https://pypi.nvidia.com/tensorrt-rtx-cu13-libs/tensorrt_rtx_cu13_libs-1.7.1.116-py3-none-win_amd64.whl",
       "3f0bc38ffe0b755e9de672da7b9ed3c05ddfd2538160c36af2a1e0994508c940", 93129282, Unpack::Dlls, L"tensorrt_rtx_libs"}},
     {"pypi.nvidia.com"},
-    {rtx_dll_name(7), rtx_parser_name(7)},  // the version this wheel carries
+    {rtx_dll_name(TRT_RTX_ADDON_MINOR), rtx_parser_name(TRT_RTX_ADDON_MINOR)},
     300ull << 20,
 };
 
@@ -249,6 +249,8 @@ int addon_selftest() {
     for (const Addon* a : {&TENSORRT_ADDON, &TRT_RTX_ADDON})
         for (auto& p : a->pins) check(std::string(p.url).rfind("https://pypi.nvidia.com/", 0) == 0 && std::string(p.sha256).size() == 64);
 #ifdef _WIN32
+    // the build can load the TensorRT for RTX its add-on downloads
+    check(std::count(rtx_minors().begin(), rtx_minors().end(), TRT_RTX_ADDON_MINOR) == 1);
     // a non-ASCII folder, as a user profile like C:\Users\Zoë would give
     const fs::path base = fs::temp_directory_path() / fs::u8path("op-zo\xc3\xab-addon-test"), stage = base / "x.new";
     std::error_code ec;

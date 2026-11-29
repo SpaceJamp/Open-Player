@@ -9,7 +9,6 @@
 #include <vector>
 
 #include "training_addon.h"
-#include "trt_loader.h"
 #include "cmdline.h"
 #include "training_status_example.h"  // generated from tests/training_status.json
 
@@ -20,6 +19,8 @@
 #endif
 
 namespace fs = std::filesystem;
+// in the work folder: what train.py writes for --out vsr.pt (vsr.pt, vsr_best.pt) and what the player keeps
+static constexpr const char *CHECKPOINT = "vsr.pt", *BEST = "vsr_best.pt", *LOG = "train.log";
 
 #ifdef _WIN32
 static std::wstring wide(const std::string& u8) {
@@ -32,7 +33,7 @@ static std::wstring wide(const std::string& u8) {
 
 std::wstring train_command(const std::string& python, const std::string& scripts, const std::string& videos,
                            const std::string& work, StartMode m) {
-    const std::string ckpt = (fs::u8path(work) / "vsr.pt").u8string();
+    const std::string ckpt = (fs::u8path(work) / CHECKPOINT).u8string();
     std::string cmd = quote_arg(python) + " -u " + quote_arg((fs::u8path(scripts) / "train.py").u8string()) + " " +
                       quote_arg(videos) + " --out " + quote_arg(ckpt);
     if (m == StartMode::Resume) cmd += " --resume " + quote_arg(ckpt) + " --more-if-done 100000";
@@ -52,9 +53,9 @@ static HANDLE run_python(const std::wstring& cmd, std::string& error, DWORD* pid
     std::error_code ec;
     fs::create_directories(work, ec);
     SECURITY_ATTRIBUTES sa{sizeof sa, nullptr, TRUE};
-    HANDLE log = CreateFileW((work / "train.log").wstring().c_str(), FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE,
+    HANDLE log = CreateFileW(fs::u8path(train_log()).wstring().c_str(), FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE,
                              &sa, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (log == INVALID_HANDLE_VALUE) return error = "can't write " + (work / "train.log").u8string(), nullptr;
+    if (log == INVALID_HANDLE_VALUE) return error = "can't write " + train_log(), nullptr;
     // this process's environment, with the add-on's FFmpeg first on PATH (train.py runs ffmpeg and ffprobe)
     std::wstring env, ff = fs::u8path(training_ffmpeg_dir()).wstring();
     bool had_path = false;
@@ -106,7 +107,7 @@ bool start_training(const std::string& videos, StartMode m, std::string& error) 
     const std::string scripts = training_scripts_dir();
     if (!fs::exists(fs::u8path(scripts) / "train.py")) return error = "train.py is missing in " + scripts, false;
     // the scripts folder as it is today (a reinstall elsewhere moves it)
-    if (!write_python_pth((fs::u8path(training_addon_dir()) / "python").u8string(), scripts))
+    if (!write_python_pth(training_python_dir(), scripts))
         return error = "can't set up the Training add-on's Python", false;
     DWORD pid = 0;
     HANDLE h = run_python(train_command(training_python(), scripts, videos, training_work_dir(), m), error, &pid);
@@ -268,17 +269,17 @@ bool own_run(const TrainingStatus& t) {
         for (auto& c : w) c = c == L'/' ? L'\\' : (wchar_t)towlower(c);
         return w;
     };
-    return norm(fs::u8path(t.out)) == norm(fs::u8path(training_work_dir()) / "vsr.pt");
+    return norm(fs::u8path(t.out)) == norm(fs::u8path(training_work_dir()) / CHECKPOINT);
 }
 
-std::string train_log() { return (fs::u8path(training_work_dir()) / "train.log").u8string(); }
+std::string train_log() { return (fs::u8path(training_work_dir()) / LOG).u8string(); }
 bool has_checkpoint() {
     std::error_code ec;
-    return fs::exists(fs::u8path(training_work_dir()) / "vsr.pt", ec);
+    return fs::exists(fs::u8path(training_work_dir()) / CHECKPOINT, ec);
 }
 bool has_best() {
     std::error_code ec;
-    return fs::exists(fs::u8path(training_work_dir()) / "vsr_best.pt", ec);
+    return fs::exists(fs::u8path(training_work_dir()) / BEST, ec);
 }
 
 bool install_model(const std::string& work, const std::string& data_dir, std::string& error) {
@@ -321,13 +322,13 @@ bool install_model(const std::string& work, const std::string& data_dir, std::st
 
 bool export_and_install(std::string& error) {
 #ifdef _WIN32
-    const fs::path best = fs::u8path(training_work_dir()) / "vsr_best.pt";
+    const fs::path best = fs::u8path(training_work_dir()) / BEST;
     std::error_code ec;
     if (!fs::exists(best, ec)) return error = "no model yet: train first", false;
-    if (!write_python_pth((fs::u8path(training_addon_dir()) / "python").u8string(), training_scripts_dir()))
+    if (!write_python_pth(training_python_dir(), training_scripts_dir()))
         return error = "can't set up the Training add-on's Python", false;
     // from a copy: train.py replaces vsr_best.pt whenever it improves, and must never find it held open
-    const fs::path dir = fs::u8path(training_work_dir()) / "export", copy = dir / "vsr_best.pt";
+    const fs::path dir = fs::u8path(training_work_dir()) / "export", copy = dir / BEST;
     fs::remove_all(dir, ec);
     fs::create_directories(dir, ec);
     if (!fs::copy_file(best, copy, ec)) return error = "can't copy " + best.u8string(), false;

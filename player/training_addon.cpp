@@ -8,7 +8,6 @@
 #include <sstream>
 
 #include "addon.h"
-#include "update.h"
 
 namespace fs = std::filesystem;
 
@@ -87,7 +86,8 @@ int training_addon_installed() {
     return v == TRAINING_ADDON_VERSION ? 1 : 2;
 }
 
-std::string training_python() { return (fs::u8path(training_addon_dir()) / "python" / "python.exe").u8string(); }
+std::string training_python_dir() { return (fs::u8path(training_addon_dir()) / "python").u8string(); }
+std::string training_python() { return (fs::u8path(training_python_dir()) / "python.exe").u8string(); }
 std::string training_ffmpeg_dir() { return (fs::u8path(training_addon_dir()) / "ffmpeg").u8string(); }
 
 std::string training_scripts_dir() {

@@ -15,6 +15,7 @@ extern const Addon TRAINING_ADDON;
 // Raise whenever any pin changes: an installed add-on with another number is offered as an update.
 inline constexpr int TRAINING_ADDON_VERSION = 1;
 int training_addon_installed();  // 0: none, 1: current, 2: outdated (another TRAINING_ADDON_VERSION)
+std::string training_python_dir();  // its python folder
 std::string training_python();      // its python\python.exe
 std::string training_ffmpeg_dir();  // its ffmpeg folder
 // Where train.py and the other scripts are: <program>\training (installed), else the repo (a developer build).

@@ -7,7 +7,7 @@
 enum class Upscaler { Rtx, PixelFlow, Off };
 
 inline constexpr int HIDE_AFTER_CHOICES[] = {1, 2, 3, 5};  // seconds
-inline constexpr int SETTINGS_TABS = 3;  // General, Training, About
+enum SettingsTab { TabGeneral, TabTraining, TabAbout, SETTINGS_TABS };  // the card's tabs, in order
 
 struct Settings {
     Upscaler upscaler = Upscaler::Rtx;  // NVIDIA RTX where available; Pixel Flow otherwise
