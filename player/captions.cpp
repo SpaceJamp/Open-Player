@@ -1,4 +1,5 @@
 #include "captions.h"
+#include "check.h"
 
 extern "C" {
 #include <libavcodec/avcodec.h>
@@ -84,7 +85,6 @@ std::string clean_text(const std::string& in) {
         if (c == '\r') continue;
         out += c;
     }
-    // trim each line, drop empty ones
     std::string clean, line;
     auto flush = [&] {
         size_t a = line.find_first_not_of(" \t"), b = line.find_last_not_of(" \t");
@@ -322,8 +322,6 @@ void CueDecoder::feed(const AVPacket* pkt, std::vector<Cue>& out) {
 
 int captions_selftest() {
     int fails = 0;
-#define check(cond) \
-    if (!(cond)) printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond), fails++
 
     check(english("eng") && english("en") && english("ENG") && english(nullptr) && english("") && !english("ger"));
     check(track_name("SDH", true, false) == "English (SDH)");
@@ -364,7 +362,7 @@ int captions_selftest() {
     // the position a caption change re-reads from: a seek not shown yet wins over the last frame shown
     check(reseek_target(true, 3600, 0) == 3600 && reseek_target(false, 3600, 12) == 12);
     check(english("und") && english("UND"));  // mkvmerge's "undetermined": untagged
-    check(clean_text(std::string(2 << 20, '{')).empty() || true);  // returns at once (was quadratic)
+    check(clean_text(std::string(2 << 20, '{')).size() <= 1000);  // returns at once (was quadratic)
     check(to_utf8("caf\xc3\xa9 \x93x\x94") == "caf\xc3\xa9 \xe2\x80\x9cx\xe2\x80\x9d");  // one bad byte: just that byte
 
     fs::path d = fs::temp_directory_path() / "op-captions-test";
@@ -431,20 +429,20 @@ int captions_selftest() {
         AVPacket* pkt = av_packet_alloc();
         while (av_read_frame(fmt, pkt) >= 0) dec.feed(pkt, got), av_packet_unref(pkt);
         av_packet_free(&pkt);
-        check(got.size() == 1 && got.size() && got[0].text == "Hello" && std::abs(got[0].start - 1) < 1e-6 &&
+        check(got.size() == 1 && got[0].text == "Hello" && std::abs(got[0].start - 1) < 1e-6 &&
               std::abs(got[0].end - 2.5) < 1e-6);
         // a track titled "Forced" with no flag is forced; "und" counts as untagged English
         av_dict_set(&fmt->streams[0]->metadata, "title", "Forced", 0);
         av_dict_set(&fmt->streams[0]->metadata, "language", "und", 0);
         auto t2 = list_tracks(fmt, (d / "none.mkv").u8string());
-        check(t2.size() == 1 && t2.size() && t2[0].forced && t2[0].name == "English (forced)");
+        check(t2.size() == 1 && t2[0].forced && t2[0].name == "English (forced)");
         avformat_close_input(&fmt);
     }
     // .srt variations: no blank line before the next index, short milliseconds, UTF-16 with a byte order mark,
     // a folder named like a .srt
     std::ofstream(d / "v.srt", std::ios::binary) << "1\n00:00:01,5 --> 00:00:02,25\nA\n2\n00:00:03,000 --> 00:00:04,000\nB\n";
     auto v = read_sidecar((d / "v.srt").u8string());
-    check(v.size() == 2 && v.size() && std::abs(v[0].start - 1.5) < 1e-6 && std::abs(v[0].end - 2.25) < 1e-6 &&
+    check(v.size() == 2 && std::abs(v[0].start - 1.5) < 1e-6 && std::abs(v[0].end - 2.25) < 1e-6 &&
           v[0].text == "A" && v[1].text == "B");
     {
         std::ofstream u(d / "u16.srt", std::ios::binary);
@@ -452,10 +450,9 @@ int captions_selftest() {
         for (char c : std::string("1\r\n00:00:01,000 --> 00:00:02,000\r\nHi\r\n")) u << c << '\0';
     }
     auto u16 = read_sidecar((d / "u16.srt").u8string());
-    check(u16.size() == 1 && u16.size() && u16[0].text == "Hi");
+    check(u16.size() == 1 && u16[0].text == "Hi");
     fs::create_directories(d / "folder.srt");
     check(read_sidecar((d / "folder.srt").u8string()).empty());
     fs::remove_all(d, ec);
-#undef check
     return fails ? 1 : 0;
 }

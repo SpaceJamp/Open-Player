@@ -1,0 +1,1 @@
+{"state": "training", "steps": 100000, "out": "D:\\Träning\\vsr.pt", "step": 42000, "val_db": 1.84, "best_db": 1.91, "suggest": "plateau: try --fft-loss 0.1", "batch": 4, "loss": 0.0312, "s_per_step": 0.13, "eta_s": 7540.0, "updated": 1795300000}

@@ -54,7 +54,7 @@ F entry(void* module, const char* name) {
 #endif
 }
 
-class PixelFlowRtx final : public RtxEngine {
+class PixelFlowRtx final : public PixelFlowEngine {
 public:
     bool open(const std::string& onnx, const std::string& plan_path, int w, int h, int s, bool use_plan = true) {
         using MakeObj = void* (*)(void*, int32_t);
@@ -63,7 +63,7 @@ public:
         auto make_runtime = entry<MakeObj>(rtx_module(), "createInferRuntime_INTERNAL");
         auto make_parser = entry<MakeParser>(rtx_parser_module(), "createNvOnnxParser_INTERNAL");
         if (!make_builder || !make_runtime || !make_parser) return fprintf(stderr, "vsr: TensorRT for RTX isn't loaded\n"), false;
-        plan_path_ = plan_path, cache_path_ = plan_path + ".jit";
+        cache_path_ = plan_path + ".jit";
         std::error_code ec;
         const fs::path plan_file = fs::u8path(plan_path), onnx_file = fs::u8path(onnx);
         const bool cached = use_plan && fs::exists(plan_file, ec) && fs::last_write_time(plan_file, ec) >= fs::last_write_time(onnx_file, ec);
@@ -140,7 +140,7 @@ public:
     }
 
 private:
-    std::string plan_path_, cache_path_;
+    std::string cache_path_;
     std::unique_ptr<IRuntime> runtime_;
     std::unique_ptr<ICudaEngine> engine_;
     std::unique_ptr<IRuntimeConfig> config_;
@@ -149,7 +149,7 @@ private:
 };
 }  // namespace
 
-std::unique_ptr<RtxEngine> RTX_CAT(make_rtx_engine, TRT_RTX_MINOR)(const std::string& onnx, const std::string& plan_path,
+std::unique_ptr<PixelFlowEngine> RTX_CAT(make_rtx_engine, TRT_RTX_MINOR)(const std::string& onnx, const std::string& plan_path,
                                                                    int w, int h, int scale) {
     auto e = std::make_unique<PixelFlowRtx>();
     if (!e->open(onnx, plan_path, w, h, scale)) return nullptr;

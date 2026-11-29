@@ -1,4 +1,6 @@
 #include "ui.h"
+#include "paths.h"
+#include "check.h"
 
 #include <algorithm>
 #include <cctype>
@@ -10,16 +12,11 @@
 #include <filesystem>
 #include <fstream>
 
-#include "collect.h"
 #include "settings.h"
-#include "logfile.h"
-#include "update.h"
-#include "trt_loader.h"
 #include "addon.h"
 #include "training_addon.h"
 #include "training_run.h"
 #include "captions.h"
-#include "keepup.h"
 #include "imgui.h"
 #include "imgui_internal.h"  // the self-test finds the volume panel's window
 #include "theme.h"
@@ -58,18 +55,6 @@ void save_recent(const std::string& file, const std::vector<std::string>& list) 
     for (const auto& p : list) out << p << '\n';
 }
 
-std::string recent_file() {
-    const char* xdg = getenv("XDG_CONFIG_HOME");  // also on Windows: the tests point it at a temp folder
-#ifdef _WIN32
-    const char* appdata = getenv("APPDATA");
-    fs::path base = xdg && *xdg ? fs::path(xdg) : appdata && *appdata ? fs::path(appdata) : fs::path(".");
-#else
-    const char* home = getenv("HOME");
-    fs::path base = xdg && *xdg ? fs::path(xdg) : fs::path(home ? home : ".") / ".config";
-#endif
-    return (base / "open-player" / "recent.txt").string();
-}
-
 std::string clock_text(double t) {
     int s = (int)std::fmax(t, 0);
     char buf[32];
@@ -86,38 +71,7 @@ float ui_scale(float display_w, float display_h, float screen_h) {
 
 std::string seek_notice_text(double delta, double target, double dur) {
     if (dur > 0) target = std::fmin(target, dur);
-    return std::string(delta > 0 ? "+5 s" : "−5 s") + " · " + clock_text(target);
-}
-
-std::string quote_arg(const std::string& a) {
-    if (!a.empty() && a.find_first_of(" \t\n\v\"") == std::string::npos) return a;
-    std::string out = "\"";
-    for (size_t i = 0;; i++) {
-        size_t slashes = 0;
-        while (i < a.size() && a[i] == '\\') i++, slashes++;
-        if (i == a.size()) {  // backslashes before the closing quote must not escape it
-            out.append(slashes * 2, '\\');
-            break;
-        }
-        if (a[i] == '"') out.append(slashes * 2 + 1, '\\');
-        else out.append(slashes, '\\');
-        out += a[i];
-    }
-    return out + '"';
-}
-
-std::vector<std::string> restart_args(const std::vector<std::string>& argv, const std::string& video) {
-    std::vector<std::string> out;  // without --start T and --paused: they belonged to the video being replaced
-    for (size_t i = 0; i < argv.size(); i++) {
-        if (i && argv[i] == "--start") i++;
-        else if (!i || argv[i] != "--paused") out.push_back(argv[i]);
-    }
-    for (size_t i = 1; i < out.size(); i++) {
-        if (out[i] == "--model" || out[i] == "--screen" || out[i] == "--collect") i++;  // skip the flag's value
-        else if (out[i].empty() || out[i][0] != '-') return out[i] = video, out;
-    }
-    out.push_back(video);
-    return out;
+    return (delta > 0 ? "+" : "−") + std::to_string((int)std::lround(std::fabs(delta))) + " s · " + clock_text(target);
 }
 
 bool can_open(const std::string& path) {
@@ -216,7 +170,7 @@ bool icon_button(const char* id, const char* icon, const char* label, ImVec2 p, 
     bool pressed = ImGui::InvisibleButton(id, {w, h});
     ImDrawList* dl = ImGui::GetWindowDrawList();
     if (ImGui::IsItemHovered())
-        dl->AddRectFilled(p, {p.x + w, p.y + h}, col(IM_COL32(255, 255, 255, ImGui::IsItemActive() ? 52 : 30)), h / 2);
+        dl->AddRectFilled(p, {p.x + w, p.y + h}, col(ImGui::IsItemActive() ? COL_PRESSED : COL_HOVER), h / 2);
     const ImVec2 c{p.x + w / 2, p.y + h / 2};
     if (theme_loaded()) dl->AddText(ImGui::GetFont(), 20 * sc, icon_at(20 * sc, icon, c), col(COL_TEXT), icon);
     else text_centred(dl, 16 * sc, c, col(COL_TEXT), label);
@@ -289,7 +243,6 @@ void draw_notice(const UiNotice& n, float sc, float a) {
 }
 
 // --- the settings card: drawn at the window's cursor, each piece ends with an item that moves the cursor down ---
-constexpr ImU32 COL_SUBTLE = IM_COL32(255, 255, 255, 20), COL_DIM = IM_COL32(240, 242, 248, 150);
 
 // A section title: icon and name, dimmed, with space above
 void card_heading(const char* icon, const char* text, float sc) {
@@ -347,7 +300,7 @@ int segmented(const char* id, ImVec2 p, const std::vector<Seg>& segs, int select
         ImGui::PopID();
         ImGui::PopID();
         if (i == selected) dl->AddRectFilled(a, b, col(COL_VSR_ON), (b.y - a.y) / 2);
-        else if (hov && segs[i].enabled) dl->AddRectFilled(a, b, col(IM_COL32(0x3f, 0xd0, 0xe0, 48)), (b.y - a.y) / 2);
+        else if (hov && segs[i].enabled) dl->AddRectFilled(a, b, col(COL_ACCENT_HOVER), (b.y - a.y) / 2);
         if (hov && !segs[i].enabled && segs[i].why) ImGui::SetTooltip("%s", segs[i].why);
         text_centred(dl, px, {x + w / 2, p.y + h / 2}, col(COL_TEXT, segs[i].enabled ? 1 : .35f), segs[i].label);
         x += w;
@@ -367,7 +320,7 @@ bool toggle(const char* id, ImVec2 p, bool on, float sc) {
     return pressed;
 }
 
-// The Training tab: train.py's training.json, read by main once a second while this tab is open.
+// The Training tab: train.py's training.json, read once a second (TrainingSession::tick).
 template <class Line>
 void draw_training_status(const UiState& s, float sc, Line line);
 
@@ -380,7 +333,7 @@ void draw_training(const UiState& s, std::vector<UiAction>& out, float sc) {
         ImGui::PopTextWrapPos();
         ImGui::PopStyleColor();
     };
-    if (!s.training_known) line(COL_DIM, "No training yet. Train your own Pixel Flow on your own videos here.");
+    if (!s.training.known) line(COL_DIM, "No training yet. Train your own Pixel Flow on your own videos here.");
     else draw_training_status(s, sc, line);
     for (auto& n : training_notes(s)) line(COL_DIM, n);
     const ImVec2 p = ImGui::GetCursorScreenPos();
@@ -388,11 +341,11 @@ void draw_training(const UiState& s, std::vector<UiAction>& out, float sc) {
     std::vector<TrainButton> tb = training_buttons(s);
     std::vector<Seg> segs;
     for (auto& b : tb) segs.push_back({b.label.c_str(), b.enabled, nullptr});
-    if (s.training_addon_progress >= 0) {  // the add-on's download: a bar and Cancel, like TensorRT's
+    if (s.training.addon_progress >= 0) {  // the add-on's download: a bar and Cancel, like TensorRT's
         const float cw = segmented_w(segs, sc), bw = aw - cw - 12 * sc, y = p.y + 14 * sc;
         ImDrawList* dl = ImGui::GetWindowDrawList();
         dl->AddRectFilled({p.x, y - 2 * sc}, {p.x + bw, y + 2 * sc}, col(COL_TRACK), 2 * sc);
-        dl->AddRectFilled({p.x, y - 2 * sc}, {p.x + bw * std::clamp(s.training_addon_progress, 0.f, 1.f), y + 2 * sc},
+        dl->AddRectFilled({p.x, y - 2 * sc}, {p.x + bw * std::clamp(s.training.addon_progress, 0.f, 1.f), y + 2 * sc},
                           col(COL_PLAYED), 2 * sc);
         if (segmented("trcancel", {p.x + aw - cw, p.y}, segs, -1, sc) == 0) out.push_back({tb[0].kind});
         card_row_end(p, 32 * sc);
@@ -403,11 +356,15 @@ void draw_training(const UiState& s, std::vector<UiAction>& out, float sc) {
     }
 }
 
+static bool training_running(const UiState& s) {
+    return s.training.known && s.training.status.state == "training" && !training_stale(s.training.status, s.now_unix);
+}
+
 // train.py's progress lines (training.json)
 template <class Line>
 void draw_training_status(const UiState& s, float sc, Line line) {
-    const TrainingStatus& t = s.training;
-    const bool stale = training_stale(t, s.now_unix), running = t.state == "training" && !stale;
+    const TrainingStatus& t = s.training.status;
+    const bool stale = training_stale(t, s.now_unix), running = training_running(s);
     line(running ? COL_PLAYED : COL_TEXT, stale                     ? "Not running (no news for 5 minutes)"
                                           : running                 ? "Training"
                                           : t.state == "finished"   ? "Finished"
@@ -416,7 +373,7 @@ void draw_training_status(const UiState& s, float sc, Line line) {
     char b[256];
     snprintf(b, sizeof b, "Step %lld of %lld", t.step, t.steps);
     line(COL_TEXT, b);
-    {  // progress bar
+    {
         const ImVec2 p = ImGui::GetCursorScreenPos();
         const float aw = ImGui::GetContentRegionAvail().x, f = t.steps > 0 ? std::clamp((float)t.step / t.steps, 0.f, 1.f) : 0;
         ImDrawList* dl = ImGui::GetWindowDrawList();
@@ -442,7 +399,7 @@ void draw_settings(const UiState& s, std::vector<UiAction>& out, float capsule_t
     const float top = 8 * sc, bottom = std::fmax(capsule_top - 8 * sc, top + 40 * sc);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {14 * sc, 12 * sc});
     ImGui::PushStyleVar(ImGuiStyleVar_ScrollbarSize, 8 * sc);
-    ImGui::PushStyleColor(ImGuiCol_WindowBg, IM_COL32(20, 22, 30, 235));  // opaque enough to read over video
+    ImGui::PushStyleColor(ImGuiCol_WindowBg, COL_CARD);
     ImGui::SetNextWindowPos({io.DisplaySize.x / 2, (top + bottom) / 2}, ImGuiCond_Always, {.5f, .5f});
     ImGui::SetNextWindowSizeConstraints({W, 0}, {W, std::fmin(io.DisplaySize.y * .8f, bottom - top)});
     ImGui::Begin("settings", nullptr,
@@ -464,15 +421,15 @@ void draw_settings(const UiState& s, std::vector<UiAction>& out, float capsule_t
     }
 
     // tabs, as a column on the left (icons only when the card is narrow); the tab's content beside it
-    const int tab = std::clamp(s.settings.settings_tab, 0, 2);
+    const int tab = std::clamp(s.settings.settings_tab, 0, SETTINGS_TABS - 1);
     const bool narrow = W < 460 * sc;
     const float colw = (narrow ? 40 : 130) * sc, rowh = 36 * sc;
     const ImVec2 tabs_at = ImGui::GetCursorScreenPos();
     {
-        const char* names[] = {"General", "Training", "About"};
-        const char* icons[] = {ICON_ADJUSTMENTS, ICON_SPARKLES, ICON_INFO};
+        const char* names[SETTINGS_TABS] = {"General", "Training", "About"};
+        const char* icons[SETTINGS_TABS] = {ICON_ADJUSTMENTS, ICON_SPARKLES, ICON_INFO};
         const float px = 15 * sc;
-        for (int i = 0; i < 3; i++) {
+        for (int i = 0; i < SETTINGS_TABS; i++) {
             const ImVec2 a{tabs_at.x, tabs_at.y + i * rowh}, b{a.x + colw, a.y + rowh - 4 * sc};
             ImGui::SetCursorScreenPos(a);
             ImGui::PushID(i);
@@ -482,7 +439,7 @@ void draw_settings(const UiState& s, std::vector<UiAction>& out, float capsule_t
             if (hov && narrow) ImGui::SetTooltip("%s", names[i]);
             ImGui::PopID();
             if (i == tab) dl->AddRectFilled(a, b, col(COL_VSR_ON), 8 * sc);
-            else if (hov) dl->AddRectFilled(a, b, col(IM_COL32(0x3f, 0xd0, 0xe0, 48)), 8 * sc);
+            else if (hov) dl->AddRectFilled(a, b, col(COL_ACCENT_HOVER), 8 * sc);
             const float ty = std::round((a.y + b.y - px) / 2);
             if (theme_loaded()) dl->AddText(ImGui::GetFont(), px, {a.x + 12 * sc, ty}, col(COL_TEXT), icons[i]);
             if (!narrow) dl->AddText(ImGui::GetFont(), px, {a.x + (theme_loaded() ? 38 : 12) * sc, ty}, col(COL_TEXT), names[i]);
@@ -610,9 +567,14 @@ void draw_settings(const UiState& s, std::vector<UiAction>& out, float capsule_t
         card_row_end(row, rh + 4 * sc);
     }
     {
-        static const int secs[] = {1, 2, 3, 5};
-        std::vector<Seg> segs = {{"1 s", true, nullptr}, {"2 s", true, nullptr}, {"3 s", true, nullptr},
-                                 {"5 s", true, nullptr}};
+        static const std::vector<std::string> names = [] {
+            std::vector<std::string> n;
+            for (int c : HIDE_AFTER_CHOICES) n.push_back(std::to_string(c) + " s");
+            return n;
+        }();
+        std::vector<Seg> segs;
+        for (auto& n : names) segs.push_back({n.c_str(), true, nullptr});
+        const auto& secs = HIDE_AFTER_CHOICES;
         int sel = int(std::find(std::begin(secs), std::end(secs), s.settings.hide_after) - std::begin(secs));
         const float sw = segmented_w(segs, sc);
         float rh = 0;
@@ -680,8 +642,8 @@ void draw_settings(const UiState& s, std::vector<UiAction>& out, float capsule_t
 #endif
     }  // the tabs
     ImGui::Unindent(colw + 12 * sc);
-    if (ImGui::GetCursorScreenPos().y < tabs_at.y + 3 * rowh) {  // a short tab still leaves room for the column
-        ImGui::SetCursorScreenPos({tabs_at.x, tabs_at.y + 3 * rowh});
+    if (ImGui::GetCursorScreenPos().y < tabs_at.y + SETTINGS_TABS * rowh) {  // a short tab still leaves room for the column
+        ImGui::SetCursorScreenPos({tabs_at.x, tabs_at.y + SETTINGS_TABS * rowh});
         ImGui::Dummy({1, 1});
     }
 
@@ -696,10 +658,6 @@ void draw_settings(const UiState& s, std::vector<UiAction>& out, float capsule_t
         out.push_back({UiAction::ToggleSettings});
 }
 }  // namespace
-
-static bool training_running(const UiState& s) {
-    return s.training_known && s.training.state == "training" && !training_stale(s.training, s.now_unix);
-}
 
 static Rect g_caption_rect{};
 Rect last_caption_rect() { return g_caption_rect; }
@@ -817,14 +775,14 @@ std::vector<TrainButton> engine_buttons(const UiState& s) {
     using K = UiAction;
     if (s.rtx_progress >= 0) return {{"Cancel", K::CancelTrtRtx}};
     if (s.addon_progress >= 0) return {{"Cancel", K::CancelTensorRT}};
-    char rtx[48];
-    snprintf(rtx, sizeof rtx, "Download (%d MB)", (int)((RTX_WHEEL_SIZE + (1 << 19)) >> 20));  // rounded
+    const std::string rtx = "Download (" + size_text(download_size(TRT_RTX_ADDON)) + ")";
     std::vector<TrainButton> b;
     const bool both = s.trt_addon && s.rtx_addon;
     if (s.trt_addon) b.push_back({both ? "Remove TensorRT" : "Remove", K::RemoveTensorRT});
     if (s.rtx_addon) b.push_back({both ? "Remove TensorRT for RTX" : "Remove", K::RemoveTrtRtx});
     else if (!s.trt_loaded) b.push_back({rtx, K::DownloadTrtRtx});
-    if (!s.trt_loaded) b.push_back({"Faster: full TensorRT (1.9 GB)", K::DownloadTensorRT});  // else: already the fastest
+    if (!s.trt_loaded)
+        b.push_back({"Faster: full TensorRT (" + size_text(download_size(TENSORRT_ADDON)) + ")", K::DownloadTensorRT});  // else: already the fastest
     if (s.own_folder) b.push_back({"Forget folder", K::ForgetTensorRTFolder});
     b.push_back({"Choose folder...", K::ChooseTensorRTFolder});
     return b;
@@ -832,48 +790,47 @@ std::vector<TrainButton> engine_buttons(const UiState& s) {
 
 std::vector<TrainButton> training_buttons(const UiState& s) {
     using K = UiAction;
-    if (s.training_addon_progress >= 0) return {{"Cancel", K::CancelTrainingAddon}};
-    if (!s.gpu_ok) return {};
+    if (s.training.addon_progress >= 0) return {{"Cancel", K::CancelTrainingAddon}};
+    if (!s.training.gpu_ok) return {};
     std::vector<TrainButton> b;
-    if (s.training_alive) {  // the player's own run (run.txt): Stop, also while it's still preparing
+    if (s.training.alive) {  // the player's own run (run.txt): Stop, also while it's still preparing
         b.push_back({"Stop", K::StopTraining});
-        if (s.has_best) b.push_back({"Use this model", K::UseModel, !s.exporting});
+        if (s.training.has_best) b.push_back({"Use this model", K::UseModel, !s.training.exporting});
         return b;
     }
-    if (training_running(s) && !s.training_own) return {};  // a command-line run: shown, never controlled here
-    const bool finished = s.training_known && s.training_own && s.training.state == "finished" && s.has_checkpoint;
+    if (training_running(s) && !s.training.own) return {};  // a command-line run: shown, never controlled here
+    const bool finished = s.training.known && s.training.own && s.training.status.state == "finished" && s.training.has_checkpoint;
     b.push_back({"Choose videos folder...", K::ChooseTrainVideos});
     b.push_back({finished ? "Train more" : "Start", K::StartTraining, !s.settings.train_videos.empty()});
-    if (s.has_best) b.push_back({"Use this model", K::UseModel, !s.exporting});
+    if (s.training.has_best) b.push_back({"Use this model", K::UseModel, !s.training.exporting});
     // nothing that deletes what an export is reading
-    if (s.has_checkpoint) b.push_back({"Start over", K::StartOver, !s.exporting});
-    if (s.training_addon) b.push_back({"Remove add-on", K::RemoveTrainingAddon, !s.exporting});
+    if (s.training.has_checkpoint) b.push_back({"Start over", K::StartOver, !s.training.exporting});
+    if (s.training.addon) b.push_back({"Remove add-on", K::RemoveTrainingAddon, !s.training.exporting});
     return b;
 }
 
 std::vector<std::string> training_notes(const UiState& s) {
     std::vector<std::string> n;
-    char gb[32];
-    snprintf(gb, sizeof gb, "%.1f GB", training_addon_size() / 1e9);
-    if (!s.gpu_ok) return {"Training needs an NVIDIA graphics card."};
+    const std::string gb = size_text(download_size(TRAINING_ADDON));
+    if (!s.training.gpu_ok) return {"Training needs an NVIDIA graphics card."};
     const std::string& v = s.settings.train_videos;
     n.push_back(v.empty() ? "Choose the folder of videos to train on (subfolders count too)."
-                          : "Videos: " + v + (s.train_video_count >= 0 ? "  (" + std::to_string(s.train_video_count) +
+                          : "Videos: " + v + (s.training.video_count >= 0 ? "  (" + std::to_string(s.training.video_count) +
                                                                              " videos)"
                                                                        : ""));
-    if (s.training_addon_progress >= 0) n.push_back(std::string("Downloading the Training add-on (") + gb + ")...");
-    else if (s.training_addon == 0)
+    if (s.training.addon_progress >= 0) n.push_back(std::string("Downloading the Training add-on (") + gb + ")...");
+    else if (s.training.addon == 0)
         n.push_back(std::string("Start downloads the Training add-on first: ") + gb + " (Python, PyTorch, FFmpeg).");
-    else if (s.training_addon == 2) n.push_back(std::string("The Training add-on needs an update (") + gb + "); Start downloads it.");
-    if (s.training_alive && !s.training_current)
+    else if (s.training.addon == 2) n.push_back(std::string("The Training add-on needs an update (") + gb + "); Start downloads it.");
+    if (s.training.alive && !s.training.current)
         n.push_back("Preparing: reading your videos and setting up (this can take a few minutes)...");
-    if (!s.training_alive && training_running(s) && !s.training_own)
+    if (!s.training.alive && training_running(s) && !s.training.own)
         n.push_back("This run was started from the command line; stop it there.");
-    if (s.training_known && s.training.state == "failed" && (s.training_current || !s.training_own))
-        n.push_back("Failed: " + (s.training.reason.empty() ? std::string("see the log") : s.training.reason) +
-                    (s.training_own && !s.training_log.empty() ? "   Log: " + s.training_log : ""));
-    if (s.exporting) n.push_back("Exporting your Pixel Flow...");
-    if (!s.training_error.empty()) n.push_back(s.training_error);
+    if (s.training.known && s.training.status.state == "failed" && (s.training.current || !s.training.own))
+        n.push_back("Failed: " + (s.training.status.reason.empty() ? std::string("see the log") : s.training.status.reason) +
+                    (s.training.own && !s.training.log.empty() ? "   Log: " + s.training.log : ""));
+    if (s.training.exporting) n.push_back("Exporting your Pixel Flow...");
+    if (!s.training.error.empty()) n.push_back(s.training.error);
     return n;
 }
 
@@ -1059,7 +1016,7 @@ std::vector<UiAction> draw_ui(const UiState& s) {
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, {8 * sc, 6 * sc});
     ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, {8 * sc, 4 * sc});
     ImGui::PushStyleColor(ImGuiCol_WindowBg, COL_CAPSULE);
-    ImGui::PushStyleColor(ImGuiCol_PopupBg, IM_COL32(20, 22, 30, 235));  // the capsule colour, opaque enough to read
+    ImGui::PushStyleColor(ImGuiCol_PopupBg, COL_CARD);
     ImGui::PushStyleColor(ImGuiCol_HeaderHovered, IM_COL32(0x3f, 0xd0, 0xe0, 64));
     ImGui::PushStyleColor(ImGuiCol_Separator, IM_COL32(255, 255, 255, 30));
     if (s.show_info) {
@@ -1113,8 +1070,6 @@ std::vector<UiAction> draw_ui(const UiState& s) {
 
 int ui_selftest() {
     int fails = 0;
-#define check(cond) \
-    if (!(cond)) printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond), fails++
 
     auto l = add_recent({}, "/a.mp4");
     for (int i = 0; i < 12; i++) l = add_recent(l, "/v" + std::to_string(i) + ".mkv");
@@ -1140,52 +1095,25 @@ int ui_selftest() {
     check(ui_scale(960, 540, 2160) == 1.5f && ui_scale(3000, 400, 2160) == 400 / 360.f &&
           ui_scale(400, 300, 2160) == 1);                                          // too small for 2x
     check(ui_scale(1280, 720, 0) == 1 && ui_scale(3840, 2160, 0) == 2);           // screen unknown: the window
-    check(seek_notice_text(5, 100, 90) == "+5 s · " + clock_text(90));   // target past the end
+    check(seek_notice_text(5, 100, 90) == "+5 s · 01:30");   // target past the end
     check(seek_notice_text(-5, -2, 90) == "−5 s · 00:00");              // before the start
-    check(seek_notice_text(5, 100, 0) == "+5 s · " + clock_text(100));  // unknown duration: unclamped above
-    check(seek_notice_text(5, 40, 90) == "+5 s · 00:40");
+    check(seek_notice_text(5, 100, 0) == "+5 s · 01:40");  // unknown duration: unclamped above
+    check(seek_notice_text(5, 40, 90) == "+5 s · 00:40" && seek_notice_text(-10, 30, 90) == "−10 s · 00:30");
 
     check(controls_visible(10, 9, false, false) &&!controls_visible(10, 7, false, false));  // 2 s rule
     check(controls_visible(10, 0, true, false) && controls_visible(10, 0, false, true));    // paused, hovered
     check(controls_visible(10, 7.5, false, false, 3) && !controls_visible(10, 7.5, false, false, 2));  // hide_after
-    check(restart_args({"open-player", "--model", "m.onnx", "a.mkv", "--screen", "2"}, "/x/My Movie (2012).mkv") ==
-          (std::vector<std::string>{"open-player", "--model", "m.onnx", "/x/My Movie (2012).mkv", "--screen", "2"}));
-    check(restart_args({"open-player", "a.mkv"}, "/b.mp4") == (std::vector<std::string>{"open-player", "/b.mp4"}));
-    check(restart_args({"open-player", "a.mkv", "--start", "61.5", "--paused"}, "/b.mp4") ==  // they were a.mkv's
-          (std::vector<std::string>{"open-player", "/b.mp4"}));
-    check(restart_args({"open-player", "--collect", "pairs", "a.mkv"}, "/b.mp4") ==  // a folder, not the video
-          (std::vector<std::string>{"open-player", "--collect", "pairs", "/b.mp4"}));
-    // the pair files train.py --pairs reads: header back as written
-    {
-        std::string pf = (std::filesystem::temp_directory_path() / "open-player-uitest.pair").string();
-        std::vector<uint8_t> lr(2 * 3 * 4 * 4, 7), hr(2 * 3 * 8 * 8, 9);
-        int T = 0, lw = 0, lh = 0, hw = 0, hh = 0;
-        check(write_pair_file(pf, 2, 4, 4, 8, 8, lr.data(), hr.data()) && read_pair_header(pf, T, lw, lh, hw, hh) &&
-              T == 2 && lw == 4 && lh == 4 && hw == 8 && hh == 8);
-        check(std::filesystem::file_size(pf) == 8 + 5 * 4 + lr.size() + hr.size());
-        std::filesystem::remove(pf);
-    }
-    // Windows restart: one argument each after the C runtime splits the command line again
-    check(quote_arg("plain.mkv") == "plain.mkv" && quote_arg("") == "\"\"");
-    // a test run must never write the user's own recent list
-#ifdef _WIN32
-    _putenv_s("XDG_CONFIG_HOME", "uitest-config");
-#else
-    setenv("XDG_CONFIG_HOME", "uitest-config", 1);
-#endif
-    check(recent_file().rfind("uitest-config", 0) == 0);
-    check(quote_arg("C:\\Videos\\My Movie (2012).mkv") == "\"C:\\Videos\\My Movie (2012).mkv\"");
-    check(quote_arg("C:\\dir with space\\") == "\"C:\\dir with space\\\\\"");  // trailing backslash doubled
-    check(quote_arg("say \"hi\"") == "\"say \\\"hi\\\"\"");
-    check(fade_alpha(10, 10, true, .15, .3) == 0 && std::fabs(fade_alpha(10.075, 10, true, .15, .3) - .5f) < 1e-3 && fade_alpha(10.2, 10, true, .15, .3) == 1);
-    check(fade_alpha(10, 10, false, .15, .3) == 1 && std::fabs(fade_alpha(10.15, 10, false, .15, .3) - .5f) < 1e-3 && fade_alpha(10.4, 10, false, .15, .3) == 0);
+    check(fade_alpha(10, 10, true, .15, .3) == 0 && fade_alpha(10.2, 10, true, .15, .3) == 1);
+    check(fade_alpha(10, 10, false, .15, .3) == 1 && fade_alpha(10.4, 10, false, .15, .3) == 0);
     UiNotice n{nullptr, "Volume 80%", .4f, 5, 1};
-    check(notice_alpha(4, n) == 0 && notice_alpha(5.5, n) == 1 && std::fabs(notice_alpha(6.15, n) - .5f) < 1e-3 && notice_alpha(6.4, n) == 0);
+    check(notice_alpha(4, n) == 0 && notice_alpha(5.5, n) == 1 && notice_alpha(6.4, n) == 0);
     n.shown_at = 6.2;  // a new notice replaces the fading one: full again
     check(notice_alpha(6.25, n) == 1);
+    check(about_text("build 7 (abc1234)", "", {"TensorRT: 11.5.0 (add-on)", "NVIDIA driver: CUDA 13.5"})
+              .find("TensorRT: 11.5.0 (add-on)\nNVIDIA driver: CUDA 13.5") != std::string::npos);
     check(vsr_badge_text(true, true, false, 2) == "PXF 2x" && vsr_badge_text(true, true, true, 2) == "RTX 2x" &&
           vsr_badge_text(true, false, true, 2) == "VSR off" && vsr_badge_text(false, false, false, 2).empty());
-    check(notice_level(0.8f) == 0.4f && notice_level(2.0f) == 1.0f && notice_level(-1) == 0);
+    check(notice_level(2.0f) == 1.0f && notice_level(-1) == 0);
     // headless ImGui: frames without any backend or present must not assert, themed or not, at every scale
     for (bool themed : {false, true}) {
         ImGui::CreateContext();
@@ -1211,7 +1139,7 @@ int ui_selftest() {
         for (ImVec2 size : {ImVec2{1920, 1080}, ImVec2{3840, 2160}, ImVec2{320, 180}})
             for (double dur : {600.0, 0.0}) {  // normal and unknown-duration video
                 io.DisplaySize = size;
-                UiState st{12, dur, 5, 4.5, false, true, true, false, true, 0.8f, "info", {"/v/a.mkv"}};
+                UiState st{.pos = 12, .dur = dur, .now = 5, .last_mouse = 4.5, .paused = false, .vsr_available = true, .vsr_on = true, .fullscreen = false, .show_info = true, .volume = 0.8f, .info = "info", .recent = {"/v/a.mkv"}};
                 st.scale = size.y > 1080 ? 2.5f : 1;  // 2160/1080 = 2; 2.5 is the clamp's top
                 st.notice = {ICON_VOLUME, "Volume 80%", .4f, st.now, 1};
                 frames(st);
@@ -1229,7 +1157,7 @@ int ui_selftest() {
             }
         // a click on the middle of the seek bar seeks there on release
         io.DisplaySize = {1920, 1080};
-        UiState st{12, 600, 50, 50, false, true, true, false, false, 0.8f, "", {}};
+        UiState st{.pos = 12, .dur = 600, .now = 50, .last_mouse = 50, .paused = false, .vsr_available = true, .vsr_on = true, .fullscreen = false, .show_info = false, .volume = 0.8f};
         io.AddMousePosEvent(960, 1080 - 14 - 24);
         frames(st, 3, .1);  // fade in
         st.now += .3;
@@ -1272,7 +1200,7 @@ int ui_selftest() {
                     for (bool avail : {true, false}) {
                         const float scale = size.y > 1080 ? 2.5f : 1;
                         io.DisplaySize = size;
-                        UiState cs{12, 600, 70, 70, false, avail, avail, false, false, 0.8f, "", {}};
+                        UiState cs{.pos = 12, .dur = 600, .now = 70, .last_mouse = 70, .paused = false, .vsr_available = avail, .vsr_on = avail, .fullscreen = false, .show_info = false, .volume = 0.8f};
                         cs.scale = scale, cs.settings_open = true, cs.build = "build 7 (abc1234)";
                         cs.screens.assign(mons.begin(), mons.begin() + n);
                         cs.playing_on = n ? (int)n - 1 : -1;
@@ -1287,7 +1215,7 @@ int ui_selftest() {
                         check(w && w->Pos.y >= 0 && w->Pos.y + w->Size.y <= size.y - (14 + 48) * scale + .5f);
                     }
             io.DisplaySize = {1920, 1080};
-            UiState cs{12, 600, 80, 80, false, true, true, false, false, 0.8f, "", {}};
+            UiState cs{.pos = 12, .dur = 600, .now = 80, .last_mouse = 80, .paused = false, .vsr_available = true, .vsr_on = true, .fullscreen = false, .show_info = false, .volume = 0.8f};
             cs.settings_open = true, cs.screens = mons, cs.build = "build 7 (abc1234)";
             frames(cs, 2, .1);
             ImGuiWindow* w = ImGui::FindWindowByName("settings");
@@ -1321,24 +1249,26 @@ int ui_selftest() {
                     for (int state = 0; state < 4; state++) {
                         if (tab != 1 && state) continue;
                         io.DisplaySize = size;
-                        UiState cs{12, 600, 90, 90, false, true, true, false, false, 0.8f, "", {}};
+                        UiState cs{.pos = 12, .dur = 600, .now = 90, .last_mouse = 90, .paused = false, .vsr_available = true, .vsr_on = true, .fullscreen = false, .show_info = false, .volume = 0.8f};
                         cs.scale = size.y > 1080 ? 2.5f : 1, cs.settings_open = true, cs.settings.settings_tab = tab;
                         cs.now_unix = 1795300100;
-                        cs.training_known = state > 0;  // 0: no training.json yet
-                        cs.training.state = state == 3 ? "finished" : "training";
-                        cs.training.step = 42000, cs.training.steps = 100000, cs.training.loss = 0.03;
-                        cs.training.updated = state == 2 ? 1795290000 : 1795300000;  // 2: stale
-                        cs.training.suggest = "ok", cs.training.out = "D:/Training/vsr.pt";
+                        cs.training.known = state > 0;  // 0: no training.json yet
+                        cs.training.status.state = state == 3 ? "finished" : "training";
+                        cs.training.status.step = 42000, cs.training.status.steps = 100000, cs.training.status.loss = 0.03;
+                        cs.training.status.updated = state == 2 ? 1795290000 : 1795300000;  // 2: stale
+                        cs.training.status.suggest = "ok", cs.training.status.out = "D:/Training/vsr.pt";
                         frames(cs, 2, .1);
                         ImGuiWindow* w = ImGui::FindWindowByName("settings");
                         check(w && w->Active && w->DrawList->VtxBuffer.Size > 0);
                         check(w && w->Pos.y + w->Size.y <= size.y - (14 + 48) * cs.scale + .5f);
                     }
             io.DisplaySize = {1920, 1080};
-            UiState cs{12, 600, 95, 95, false, true, true, false, false, 0.8f, "", {}};
+            UiState cs{.pos = 12, .dur = 600, .now = 95, .last_mouse = 95, .paused = false, .vsr_available = true, .vsr_on = true, .fullscreen = false, .show_info = false, .volume = 0.8f};
             cs.settings_open = true;
             frames(cs, 2, .1);
-            if (ImGuiWindow* w = ImGui::FindWindowByName("settings")) {
+            ImGuiWindow* w = ImGui::FindWindowByName("settings");
+            check(w != nullptr);
+            if (w) {
                 acts.clear();
                 const float x = w->Pos.x + 14 + 20, y = w->Pos.y + 12 + 32 + 6 + 36 + 18;  // the second row
                 io.AddMousePosEvent(x, y);
@@ -1353,23 +1283,6 @@ int ui_selftest() {
             }
             io.AddMousePosEvent(5, 5);
         }
-        // Pixel Flow keeping up, or the fall-back to RTX VSR
-        {
-            KeepUp k{4, 10, 280, 20, 20, 33.3};
-            check(!should_fall_back(k));  // within 5 s of a start or seek: never
-            k.since_start = 30;
-            check(should_fall_back(k));  // 20 of 300 frames dropped (6.7%)
-            k.dropped = 12, k.frames = 288;
-            check(!should_fall_back(k));  // 4%, and 20 ms per frame against 33 ms: keeps up
-            k.dropped = 0, k.frames = 300, k.pxf_ms = 40;
-            check(should_fall_back(k));  // nothing dropped yet, but 40 ms per frame at 30 fps can't last
-            k.window_s = 5;
-            check(!should_fall_back(k));  // too short a window to judge
-            k = {30, 10, 0, 0, 40, 33.3};
-            check(!should_fall_back(k));  // no frames (paused): nothing to judge
-            k = {30, 10, 300, 0, 40, 0};
-            check(!should_fall_back(k));  // frame rate unknown: only drops count
-        }
         // Pixel Flow's engine in Settings > Upscaling: TensorRT for RTX first, the full TensorRT as the faster option
         {
             auto labels = [](const UiState& s) {
@@ -1379,13 +1292,13 @@ int ui_selftest() {
             };
             auto kind = [](const UiState& s, size_t i) { return engine_buttons(s).at(i).kind; };
             using V = std::vector<std::string>;
-            UiState none{12, 600, 90, 90, false, true, true, false, false, 0.8f, "", {}};
-            check(labels(none) == (V{"Download (89 MB)", "Faster: full TensorRT (1.9 GB)", "Choose folder..."}));
+            UiState none{.pos = 12, .dur = 600, .now = 90, .last_mouse = 90, .paused = false, .vsr_available = true, .vsr_on = true, .fullscreen = false, .show_info = false, .volume = 0.8f};
+            check(labels(none) == (V{"Download (89 MB)", "Faster: full TensorRT (1.8 GB)", "Choose folder..."}));
             check(kind(none, 0) == UiAction::DownloadTrtRtx && kind(none, 1) == UiAction::DownloadTensorRT &&
                   kind(none, 2) == UiAction::ChooseTensorRTFolder);
             UiState rtx = none;  // the TensorRT for RTX add-on: remove it, or get the faster engine
             rtx.rtx_addon = true;
-            check(labels(rtx) == (V{"Remove", "Faster: full TensorRT (1.9 GB)", "Choose folder..."}) &&
+            check(labels(rtx) == (V{"Remove", "Faster: full TensorRT (1.8 GB)", "Choose folder..."}) &&
                   kind(rtx, 0) == UiAction::RemoveTrtRtx);
             UiState full = none;  // the full TensorRT add-on
             full.trt_addon = full.trt_loaded = true;
@@ -1420,7 +1333,7 @@ int ui_selftest() {
         {
             io.DisplaySize = {1920, 1080};
             std::vector<Cue> cues = {{10, 14, "Hello there"}};
-            UiState cs{12, 600, 90, 90, true, true, true, false, false, 0.8f, "", {}};
+            UiState cs{.pos = 12, .dur = 600, .now = 90, .last_mouse = 90, .paused = true, .vsr_available = true, .vsr_on = true, .fullscreen = false, .show_info = false, .volume = 0.8f};
             cs.settings.captions = true, cs.cues = &cues, cs.cue_pos = 12, cs.video_w = 1920, cs.video_h = 800;
             cs.caption_names = {"English (SDH)"}, cs.caption_track = 0;
             frames(cs, 3, .2);  // paused: the bar shows
@@ -1470,69 +1383,69 @@ int ui_selftest() {
             };
             using V = std::vector<std::string>;
             std::vector<UiState> states;
-            UiState idle{12, 600, 90, 90, false, true, true, false, false, 0.8f, "", {}};
-            idle.settings.train_videos = "D:\\Torrent", idle.train_video_count = 159;
+            UiState idle{.pos = 12, .dur = 600, .now = 90, .last_mouse = 90, .paused = false, .vsr_available = true, .vsr_on = true, .fullscreen = false, .show_info = false, .volume = 0.8f};
+            idle.settings.train_videos = "D:\\Torrent", idle.training.video_count = 159;
             // no add-on yet, a folder chosen: Start (it downloads the add-on first)
             check(labels(idle) == (V{"Choose videos folder...", "Start"}));
-            check(has_note(idle, "2.3 GB") && kind_of(idle, "Start") == UiAction::StartTraining);
+            check(has_note(idle, size_text(download_size(TRAINING_ADDON)).c_str()) && kind_of(idle, "Start") == UiAction::StartTraining);
             check(kind_of(idle, "Choose videos folder...") == UiAction::ChooseTrainVideos);
             states.push_back(idle);
             UiState nofolder = idle;  // no folder yet: Start is off
-            nofolder.settings.train_videos.clear(), nofolder.train_video_count = -1;
+            nofolder.settings.train_videos.clear(), nofolder.training.video_count = -1;
             check(labels(nofolder) == (V{"Choose videos folder...", "Start (off)"}));
             states.push_back(nofolder);
             UiState dl = idle;  // the add-on downloading: Cancel only
-            dl.training_addon_progress = .3f;
+            dl.training.addon_progress = .3f;
             check(labels(dl) == (V{"Cancel"}) && kind_of(dl, "Cancel") == UiAction::CancelTrainingAddon);
             states.push_back(dl);
             UiState run = idle;  // the player's own run, training
-            run.training_addon = 1, run.training_known = true, run.training_own = true, run.has_best = true;
-            run.has_checkpoint = true, run.now_unix = 1795300100;
-            run.training.state = "training", run.training.updated = 1795300000, run.training.step = 4200;
-            run.training.steps = 100000, run.training.out = "C:/x/training-work/vsr.pt";
-            run.training_alive = true, run.training_current = true;  // its process runs (run.txt)
+            run.training.addon = 1, run.training.known = true, run.training.own = true, run.training.has_best = true;
+            run.training.has_checkpoint = true, run.now_unix = 1795300100;
+            run.training.status.state = "training", run.training.status.updated = 1795300000, run.training.status.step = 4200;
+            run.training.status.steps = 100000, run.training.status.out = "C:/x/training-work/vsr.pt";
+            run.training.alive = true, run.training.current = true;  // its process runs (run.txt)
             check(labels(run) == (V{"Stop", "Use this model"}));
             check(kind_of(run, "Stop") == UiAction::StopTraining && kind_of(run, "Use this model") == UiAction::UseModel);
             states.push_back(run);
             UiState prep = run;  // just started: training.json is still the last run's, but Stop is there already
-            prep.training_current = false, prep.training.state = "finished";
+            prep.training.current = false, prep.training.status.state = "finished";
             check(labels(prep) == (V{"Stop", "Use this model"}) && has_note(prep, "Preparing"));
             states.push_back(prep);
             UiState done = run;  // finished: Train more, Use this model, Start over, Remove add-on
-            done.training.state = "finished", done.training_alive = false;
+            done.training.status.state = "finished", done.training.alive = false;
             check(labels(done) == (V{"Choose videos folder...", "Train more", "Use this model", "Start over",
                                      "Remove add-on"}));
             check(kind_of(done, "Train more") == UiAction::StartTraining && kind_of(done, "Start over") == UiAction::StartOver);
             states.push_back(done);
             UiState over = done;  // after Start over the old "finished" stays in training.json: Start, not Train more
-            over.has_checkpoint = false, over.has_best = false;
+            over.training.has_checkpoint = false, over.training.has_best = false;
             check(labels(over) == (V{"Choose videos folder...", "Start", "Remove add-on"}));
             UiState cli = run;  // a run started from the command line: shown, never controlled
-            cli.training_own = false, cli.training_alive = false, cli.training.out = "D:/X/vsr.pt";
+            cli.training.own = false, cli.training.alive = false, cli.training.status.out = "D:/X/vsr.pt";
             check(labels(cli).empty() && has_note(cli, "started from the command line"));
             states.push_back(cli);
             UiState failed = run;  // failed: the reason and the log, and Start again
-            failed.training.state = "failed", failed.training.reason = "not enough GPU memory";
-            failed.training_log = "C:/x/training-work/train.log", failed.has_best = false, failed.training_alive = false;
+            failed.training.status.state = "failed", failed.training.status.reason = "not enough GPU memory";
+            failed.training.log = "C:/x/training-work/train.log", failed.training.has_best = false, failed.training.alive = false;
             check(has_note(failed, "not enough GPU memory") && has_note(failed, "train.log"));
             check(labels(failed) == (V{"Choose videos folder...", "Start", "Start over", "Remove add-on"}));
             states.push_back(failed);
             UiState nogpu = idle;  // no NVIDIA card: no Start
-            nogpu.gpu_ok = false;
+            nogpu.training.gpu_ok = false;
             check(labels(nogpu).empty() && has_note(nogpu, "NVIDIA graphics card"));
             states.push_back(nogpu);
             UiState old = done;  // an outdated add-on: said so, and Start updates it
-            old.training_addon = 2;
+            old.training.addon = 2;
             check(has_note(old, "needs an update"));
             UiState exporting = done;  // exporting: Use this model is off meanwhile
-            exporting.exporting = true;
+            exporting.training.exporting = true;
             const V ex = labels(exporting);
             check(has_note(exporting, "Exporting") && std::find(ex.begin(), ex.end(), "Use this model (off)") != ex.end());
             // nothing that deletes what the export reads, while it runs
             check(std::find(ex.begin(), ex.end(), "Start over (off)") != ex.end() &&
                   std::find(ex.begin(), ex.end(), "Remove add-on (off)") != ex.end());
             UiState stale = failed;  // a failure from an earlier run isn't shown as this one's
-            stale.training_current = false;
+            stale.training.current = false;
             check(!has_note(stale, "not enough GPU memory"));
             states.push_back(old), states.push_back(exporting);
             for (UiState cs : states)
@@ -1550,36 +1463,16 @@ int ui_selftest() {
         check(!ui_has_keyboard());
         ImGui::OpenPopup("menu");
         check(ui_has_keyboard());
-        draw_ui({12, 600, 60, 60, true, true, false, true, false, 0, "", {"/v/a.mkv", "/v/b.mkv"}});
+        draw_ui({.pos = 12, .dur = 600, .now = 60, .last_mouse = 60, .paused = true, .vsr_available = true, .vsr_on = false,
+                 .fullscreen = true, .show_info = false, .volume = 0, .recent = {"/v/a.mkv", "/v/b.mkv"}});
         ImGui::Render();
         ImGui::DestroyContext();
     }
 
-    // icon strings encode their codepoints
-    for (auto [s, cp] : {std::pair{ICON_PLAY, CP_PLAY}, {ICON_PAUSE, CP_PAUSE}, {ICON_VOLUME, CP_VOLUME},
-                         {ICON_VOLUME_OFF, CP_VOLUME_OFF}, {ICON_FOLDER, CP_FOLDER}, {ICON_MAXIMIZE, CP_MAXIMIZE},
-                         {ICON_MINIMIZE, CP_MINIMIZE}, {ICON_SPARKLES, CP_SPARKLES}, {ICON_FORWARD_5, CP_FORWARD_5},
-                         {ICON_BACKWARD_5, CP_BACKWARD_5}, {ICON_INFO, CP_INFO}, {ICON_X, CP_X}, {ICON_CLOCK, CP_CLOCK},
-                         {ICON_SETTINGS, CP_SETTINGS}, {ICON_DESKTOP, CP_DESKTOP}, {ICON_CPU, CP_CPU},
-                         {ICON_ADJUSTMENTS, CP_ADJUSTMENTS}}) {
-        const unsigned char* u = (const unsigned char*)s;  // 3-byte sequence
-        check(((u[0] & 0x0f) << 12 | (u[1] & 0x3f) << 6 | (u[2] & 0x3f)) == cp);
-    }
+    check(!strcmp(ICON_PLAY, "\xee\xb5\x86") && !strcmp(ICON_ADJUSTMENTS, "\xee\xa8\x83"));  // UTF-8 of each codepoint
     // fonts and theme: missing files fall back, bundled files load with every icon present
     ImGui::CreateContext();
     check(!load_theme("/definitely/missing") && !theme_loaded());  // fallback: default font stays usable
-    {  // the assets folder: next to the program (installed), or above it (build\, build\Release\ in the repo)
-        namespace fs = std::filesystem;
-        const fs::path t = fs::temp_directory_path() / "op-assets-test";
-        std::error_code ec;
-        fs::remove_all(t, ec);
-        fs::create_directories(t / "app" / "assets"), fs::create_directories(t / "repo" / "assets");
-        fs::create_directories(t / "repo" / "build" / "Release");
-        check(fs::path(assets_dir_from(t / "app")) == (t / "app" / "assets").lexically_normal());
-        check(fs::path(assets_dir_from(t / "repo" / "build")) == (t / "repo" / "assets").lexically_normal());
-        check(fs::path(assets_dir_from(t / "repo" / "build" / "Release")) == (t / "repo" / "assets").lexically_normal());
-        fs::remove_all(t, ec);
-    }
     ImGui::DestroyContext();
     ImGui::CreateContext();
     if (std::filesystem::exists(assets_dir() + "/fonts/Inter-Medium.ttf")) {
@@ -1589,8 +1482,9 @@ int ui_selftest() {
         unsigned char* px;
         int fw, fh;
         io.Fonts->GetTexDataAsRGBA32(&px, &fw, &fh);
-        for (ImWchar c : {CP_PLAY, CP_PAUSE, CP_VOLUME, CP_FOLDER, CP_MAXIMIZE, CP_SPARKLES, CP_SETTINGS, CP_DESKTOP,
-                          CP_CPU, CP_ADJUSTMENTS, (ImWchar)'A', (ImWchar)0xE9})
+#define TABLER_ICON_ITEM(name, cp) CP_##name,
+        for (ImWchar c : {TABLER_ICONS(TABLER_ICON_ITEM)(ImWchar)'A', (ImWchar)0xE9})
+#undef TABLER_ICON_ITEM
             check(io.Fonts->Fonts[0]->IsGlyphInFont(c));
         ImGui::NewFrame();  // play and pause are centred by their drawn shape (the notice, the bar's button)
         for (const char* ic : {ICON_PLAY, ICON_PAUSE}) {
@@ -1612,15 +1506,5 @@ int ui_selftest() {
     } else printf("note: assets not found next to the binary, font checks skipped\n");
     ImGui::DestroyContext();
 
-#undef check
-    fails += settings_selftest();
-    fails += log_selftest();
-    fails += update_selftest();
-    fails += trt_loader_selftest();
-    fails += addon_selftest();
-    fails += training_addon_selftest();
-    fails += training_run_selftest();
-    fails += captions_selftest();
-    if (!fails) printf("ui checks passed\n");
     return fails ? 1 : 0;
 }

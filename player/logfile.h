@@ -6,7 +6,6 @@
 #include <functional>
 #include <string>
 
-std::string log_file();  // open-player.log in settings_file()'s folder
 
 // Starts copying stderr into path (rotating the old file first, unless append); the console still shows everything.
 // Also notes a crash as the log's last line. false: no log (another player holds it, or it can't be written).

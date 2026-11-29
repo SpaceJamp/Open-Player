@@ -44,7 +44,7 @@ Upscaling:
 | Engine | Download | 1080p to 4K, `standard` model, RTX 5080 |
 |---|---|---|
 | **TensorRT for RTX** (the default) | **Download** button, 89 MB, the first time you need it | about 29 ms per frame |
-| **Full TensorRT** (optional, faster) | **Faster: full TensorRT**, 1.9 GB | about 23 ms per frame |
+| **Full TensorRT** (optional, faster) | **Faster: full TensorRT**, 1.8 GB | about 23 ms per frame |
 
 Both come from NVIDIA's own servers and are checked against a fingerprint (SHA-256) built into the player before
 anything is unpacked. When both are there, the full TensorRT is used. **Choose folder...** takes a TensorRT 11 or a
@@ -75,7 +75,7 @@ Press **C**, click **CC** in the control bar, or pick a track under **Captions**
 Everything happens in Settings > **Training**:
 
 1. **Choose videos folder...** and pick a folder of videos (subfolders count). The tab shows how many it found.
-2. **Start.** The first time, the player downloads the **Training add-on** (about 2.3 GB, once): Python 3.13,
+2. **Start.** The first time, the player downloads the **Training add-on** (about 2.1 GB, once): Python 3.13,
    PyTorch with CUDA and FFmpeg's tools, each from its own project's server and fingerprint-checked. You don't need
    Python or anything else installed.
 3. Training runs in the background: step, loss, a quality score, time left and a suggestion, updated every 2 seconds.
@@ -244,7 +244,6 @@ one), `--pairs DIR --pairs-weight W` (learn from RTX VSR). A resumed run keeps i
 128 px crop next to RTX VSR's 2x upscale of it, up to 2 GB), then train with `--pairs pairs`.
 
 [upscale.py](upscale.py) upscales a file without the player (`py upscale.py in.mp4 -o out.mp4`);
-[panel.py](panel.py) is an older control panel for training and playing (Linux-first).
 
 ## Tests
 

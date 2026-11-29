@@ -7,12 +7,8 @@
 
 enum class TrtFrom { None, UserFolder, AddOn, NextToExe };
 
-// Folders to look in, in order; empty ones skipped.
-std::vector<std::string> tensorrt_candidates(const std::string& user_folder, const std::string& addon,
-                                             const std::string& exe_dir);
-// Loads TensorRT 11 from the first candidate that has it. version: "11.5.0"; why_not: the reason when None.
+// Loads TensorRT 11 from the first folder that has it: user_folder, the add-on, next to the program. version: "11.5.0"; why_not: the reason when None.
 TrtFrom load_tensorrt(const std::string& user_folder, std::string& version, std::string& why_not);
-std::string trt_line(TrtFrom from, const std::string& version, const std::string& why_not);  // "TensorRT: ..."
 
 // Pixel Flow's engine: the full TensorRT (faster) when it loaded, else TensorRT for RTX, else none.
 enum class Engine { None, Full, Rtx };
@@ -28,18 +24,26 @@ void* rtx_parser_module();  // its ONNX parser DLL
 // Where a built engine for this model and input size is cached: <onnx>.<w>x<h>[.win].engine (full TensorRT, as
 // before) or <onnx>.<w>x<h>.rtx<minor>.engine (TensorRT for RTX 1.<minor>).
 std::string engine_cache_name(const std::string& onnx, int w, int h, Engine e, int rtx_minor);
-// "Pixel Flow engine: TensorRT 11.5.0 (add-on)" / "... TensorRT for RTX 1.7.1" / "... none (...)"
-std::string engine_line(Engine e, const std::string& full_line, const std::string& rtx_version, const std::string& rtx_why);
-std::string user_data_dir();  // %LOCALAPPDATA%\Open Player (Linux: ~/.local/share/open-player): the user's model
-std::string training_addon_dir();  // user_data_dir()\training: the Training add-on (Python, PyTorch, FFmpeg)
-std::string training_work_dir();   // user_data_dir()\training-work: the player's own training run
-std::string program_dir();         // the folder open-player.exe is in
-std::string addon_dir();     // user_data_dir()\tensorrt
 bool rtx_from_addon();  // the loaded TensorRT for RTX is the add-on's (not your folder's)
-std::string rtx_addon_dir();  // user_data_dir()\tensorrt-rtx: the TensorRT for RTX add-on
-bool installed_copy();        // installed by the installer (installed.txt next to the program)
 
 // "NVIDIA RTX VSR: <nvngx_vsr.dll version> (SDK API 1.5.0)"; ", not in use" when not opened; why not when it failed
 std::string rtx_vsr_line(bool tried, bool available);
 std::string driver_line();       // "NVIDIA driver: CUDA 13.5"
+// What Pixel Flow runs on, and why: the full TensorRT (faster) when it loads, else TensorRT for RTX (loaded only
+// then: its DLL is big), else none. force (--engine, developers): "full" or "rtx" tries only that one.
+struct EngineProbe {
+    TrtFrom trt_from = TrtFrom::None;
+    std::string trt_version, trt_why;
+    int rtx_minor = -1;
+    std::string rtx_version, rtx_why = "not needed: the full TensorRT is there";
+    Engine engine = Engine::None;
+    std::string trt_desc() const;     // "11.5.0 (add-on)" / "not installed (Pixel Flow needs the TensorRT add-on)"
+    std::string trt_line() const { return "TensorRT: " + trt_desc(); }
+    std::string engine_line() const;  // "Pixel Flow engine: TensorRT 11.5.0 (add-on)" / "... TensorRT for RTX 1.7.1" / "... none (...)"
+};
+EngineProbe probe_engine(const std::string& trt_folder, const std::string& rtx_folder, const std::string& force);
+// What a folder picked in Settings holds (also in its bin\, as NVIDIA's zips unpack): the full TensorRT 11, or a
+// TensorRT for RTX this build has. dir: the folder its DLLs are in.
+enum class FolderKind { None, Full, Rtx };
+FolderKind classify_trt_folder(const std::string& picked, std::string& dir);
 int trt_loader_selftest();       // part of --uitest; 0 on pass

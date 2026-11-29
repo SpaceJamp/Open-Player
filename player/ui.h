@@ -5,13 +5,13 @@
 
 #include "captions.h"
 #include "settings.h"
+#include "training_run.h"
 
 // Recent files: newest first, no duplicates, at most 10.
 std::vector<std::string> add_recent(std::vector<std::string> list, const std::string& path);
 std::vector<std::string> existing_only(const std::vector<std::string>& list);  // drops files that no longer exist
 std::vector<std::string> load_recent(const std::string& file);               // missing or unreadable: empty
 void save_recent(const std::string& file, const std::vector<std::string>& list);  // failures are ignored
-std::string recent_file();  // $XDG_CONFIG_HOME/open-player/recent.txt, default ~/.config/open-player/recent.txt
 
 std::string clock_text(double t);
 // The screen's height / 1080, clamped to 1..2.5, so a window gets the same size controls as fullscreen; less (never
@@ -21,12 +21,6 @@ float ui_scale(float display_w, float display_h, float screen_h);
 std::string seek_notice_text(double delta, double target, double dur);
 bool can_open(const std::string& path);  // an existing regular file: worth restarting the player on
 bool ui_has_keyboard();  // a menu or text field has the keys, so the player's shortcuts must not act on them
-// The player's own arguments with the video replaced, to restart it on another file. The video is the first
-// argument that isn't a flag or the value of --model/--screen/--collect; none: the video is added at the end.
-// --start T and --paused are dropped: they belong to the video being replaced.
-// One command-line argument quoted the way the Windows C runtime splits it again (restart on Windows)
-std::string quote_arg(const std::string& a);
-std::vector<std::string> restart_args(const std::vector<std::string>& argv, const std::string& video);  // 01:05 or 1:02:03
 
 struct UiNotice {  // a brief message over the video (volume, VSR), shown for hold seconds then faded
     const char* icon = nullptr;
@@ -74,20 +68,9 @@ struct UiState {
     std::string update_status;
     int update_build = 0;
     float update_progress = -1;
-    // the Training tab: train.py's training.json (training_known false: no file yet), and the time now
-    TrainingStatus training;
-    bool training_known = false;
+    // the Training tab, and the time now (to tell a run that went silent)
+    TrainingView training;
     long long now_unix = 0;
-    // training from the player (the videos folder is settings.train_videos)
-    int train_video_count = -1;           // videos found in that folder; -1: not counted yet
-    int training_addon = 0;               // training_addon_installed(): 0 none, 1 current, 2 outdated
-    float training_addon_progress = -1;   // the add-on's download (< 0: none)
-    std::string training_error;           // the last thing that went wrong here (download, start, export)
-    std::string training_log;             // train.log, named when a run failed
-    bool training_own = false;            // training.json is the player's own run (it may control it)
-    bool has_checkpoint = false, has_best = false, exporting = false, gpu_ok = true;
-    bool training_alive = false;    // the player's run is going (its process, from run.txt)
-    bool training_current = false;  // training.json is that run's, not one before it
     // captions: all known cues (owned by the caller), the playback time to show them at, the source picture's size
     // (to place picture subtitles), and the English tracks for the CC button and the menu
     const std::vector<Cue>* cues = nullptr;

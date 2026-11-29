@@ -22,7 +22,6 @@ SIZES = {"standard": (48, 6, True), "fast": (32, 4, True), "lean": (48, 10, Fals
 
 
 def probe(path):
-    """(width, height, duration_seconds) via ffprobe."""
     out = subprocess.run(
         ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height:format=duration",
          "-of", "json", str(path)], capture_output=True, text=True, check=True).stdout
@@ -163,7 +162,6 @@ def blocky(x, quality):
 
 
 def blur(x, sigma):
-    """Separable Gaussian blur of (N,C,h,w)."""
     r, C = max(1, math.ceil(2 * sigma)), x.shape[1]
     k = torch.exp(-torch.arange(-r, r + 1, device=x.device, dtype=x.dtype) ** 2 / (2 * sigma ** 2))
     k = k / k.sum()
@@ -210,15 +208,7 @@ def unroll(model, lr):
     return outs, flows
 
 
-@torch.no_grad()
-def teacher_outputs(teacher, lr):
-    """The teacher's frames for the same input clips, from its own recurrent state."""
-    return unroll(teacher, lr)[0]
-
-
 def pixel_loss(outs, hr, touts=None, w=0.0):
-    """Summed L1 of the student's frames to the ground truth, or with a teacher: (1-w) of that plus w of the same
-    against the teacher's frames."""
     gt = sum(F.l1_loss(out.float(), hr[:, t]) for t, out in enumerate(outs))
     if touts is None:
         return gt
@@ -267,21 +257,6 @@ def validation_set(clips, s, path):
     return v["lr"], v["hr"], made
 
 
-@torch.no_grad()
-def validate(model, val_lr, val_hr, s):
-    """Gain in dB over bilinear upscaling on the validation clips, all frames."""
-    se_net = se_bil = 0.0
-    for i in range(0, len(val_lr), 8):
-        lr, hr = val_lr[i:i + 8].float(), val_hr[i:i + 8].float() / 255
-        with torch.autocast("cuda", torch.bfloat16):
-            outs, _ = unroll(model, lr)
-        for t, out in enumerate(outs):
-            bil = F.interpolate(lr[:, t], scale_factor=s, mode="bilinear", align_corners=False)
-            se_net += F.mse_loss(out.float().clamp(0, 1), hr[:, t], reduction="sum").item()
-            se_bil += F.mse_loss(bil, hr[:, t], reduction="sum").item()
-    return 10 * math.log10(se_bil / se_net)
-
-
 def lr_at(step, steps, peak, base=0):
     """Cosine from peak down to peak/20 over steps base..steps; from the step alone, so resuming continues exactly.
     base > 0: a --more run, whose schedule starts over at the step it began."""
@@ -322,7 +297,7 @@ def write_status(**fields):
 
 def auto_batch(total, crop, frames):
     """Batch size for a card with total bytes of memory: 8 (the size it was tuned at) when it fits, else fewer.
-    Measured on an RTX 5080: 0.36 GiB per 8-frame 256px sample (standard size). A quarter is left free for a
+    Measured on an RTX 5080: 0.37 GiB per 8-frame 256px sample (standard size). A quarter is left free for a
     video playing beside it, 1 GiB for CUDA itself and the validation set."""
     per_sample = 0.37 * 2**30 * (crop / 256) ** 2 * frames / 8
     return min(8, max(1, int((0.75 * total - 2**30) // per_sample)))
@@ -358,7 +333,7 @@ def main():
     ap.add_argument("--pairs", help="folder of the player's --collect files: also learn to match NVIDIA RTX VSR")
     ap.add_argument("--pairs-weight", type=float, metavar="W",
                     help="weight of the --pairs loss next to the usual one (default 0.5)")
-    ap.add_argument("--fft-loss", type=float, default=0, metavar="W", help="weight of a frequency-domain loss "
+    ap.add_argument("--fft-loss", type=float, metavar="W", help="weight of a frequency-domain loss "
                     "added to the pixel loss, for sharper output; 0 = off, try 0.05. A resumed run keeps its checkpoint's value.")
     ap.add_argument("--teacher", help="trained checkpoint (any size) whose output the student also learns to copy")
     ap.add_argument("--distill", type=float, help="weight 0..1 of the teacher's output in the pixel loss (default 0.5 with --teacher)")
@@ -367,15 +342,17 @@ def main():
     if a.crop % (a.scale * 8):  # the low-res crop must split into the 8x8 blocks of the compression step
         raise SystemExit(f"--crop must be a multiple of {a.scale * 8}")
 
-    RUN["out"] = str(Path(a.out).resolve())
+    RUN["out"] = str(Path(a.out).absolute())  # as the player wrote it: resolve() would follow links it doesn't
     if a.more is not None and (not a.resume or a.more < 1):
         raise SystemExit("--more needs --resume and a number of steps above 0")
     if a.more_if_done is not None and (not a.resume or a.more_if_done < 1 or a.more):
         raise SystemExit("--more-if-done needs --resume, a number of steps above 0, and no --more")
     dev = "cuda"
     ck = torch.load(a.resume, map_location=dev) if a.resume else {}
+    def given_or(value, key, default):
+        return value if value is not None else ck.get(key, default)
     # a resumed run keeps its schedule: a different --steps or --lr would make the cosine curve jump
-    a.steps, a.lr = a.steps or ck.get("steps", 100_000), a.lr or ck.get("lr", 2e-4)
+    a.steps, a.lr = given_or(a.steps, "steps", 100_000), given_or(a.lr, "lr", 2e-4)
     torch.backends.cudnn.benchmark = True  # crops are a fixed size: time cuDNN's conv algorithms once, keep the fastest
     if a.resume:
         model = load(a.resume, dev).train()
@@ -391,12 +368,12 @@ def main():
     start = 0
     if a.resume:
         start = ck.get("step", 0)
-        a.fft_loss = a.fft_loss or ck.get("fft_loss", 0)
         a.pairs = a.pairs or ck.get("pairs")
         # without pairs a stored weight means nothing (older checkpoints saved the 0.5 default even then)
         a.pairs_weight = a.pairs_weight if a.pairs_weight is not None else ck.get("pairs_weight") if a.pairs else None
         if "opt" in ck:  # checkpoints from before this was saved restart the optimizer
             opt.load_state_dict(ck["opt"])
+    a.fft_loss = given_or(a.fft_loss, "fft_loss", 0)  # 0: off, also on a resumed run
     base = ck.get("base", 0)
     if a.more_if_done and start >= a.steps:
         a.more = a.more_if_done
@@ -429,6 +406,9 @@ def main():
         teacher = load(a.teacher, dev).requires_grad_(False).to(memory_format=torch.channels_last)
         if teacher.scale != s:
             raise SystemExit(f"{a.teacher} upscales {teacher.scale}x, this model {s}x")
+    # before the slow setup (probing every video, the validation set): a Stop meanwhile must still count
+    stop_file = status_file().with_name("training.stop")
+    stop_file.unlink(missing_ok=True)  # one left from an earlier run must not stop this one
     clips = Clips(a.videos, a.frames, a.crop)
     out = Path(a.out)
     val_lr, val_hr, new_set = validation_set(clips, s, out.with_suffix(".val.pt"))
@@ -440,20 +420,17 @@ def main():
 
     dg = Diag(out.with_suffix(".diag.jsonl"), fresh=new_set)  # train_diag.py: <out>.diag.jsonl and `suggest:` lines
 
-    status = {"state": "training", "steps": a.steps, "out": str(out.resolve())}  # the player's Training tab
-    stop_file = status_file().with_name("training.stop")
-    stop_file.unlink(missing_ok=True)  # one left from an earlier run must not stop this one
+    status = {"state": "training", "steps": a.steps, "out": RUN["out"]}  # the player's Training tab
 
     def check(step):
         nonlocal best
-        score = validate(model, val_lr, val_hr, s)
+        score, suggest = dg.validation(model, val_lr, val_hr, s, step, unroll)
         note = ""
         if score > best:
             best = score
             save(model, best_path, step=step, val_db=score)
             note = f"  (best so far, saved to {best_path.name})"
         print(f"step {step}  validation {score:+.2f} dB vs bilinear{note}", flush=True)
-        suggest = dg.validation(model, val_lr, val_hr, s, step, unroll)
         print(suggest, flush=True)
         status.update(step=step, val_db=score, best_db=best, suggest=suggest.removeprefix("suggest: "))
         write_status(**status)
@@ -469,6 +446,9 @@ def main():
                           persistent_workers=a.workers > 0, pin_memory=True, worker_init_fn=ignore_sigint)
     data = loader()
 
+    def pair_loader():
+        return iter(DataLoader(pairs, batch_size=a.batch, num_workers=min(a.workers, 2),
+                               persistent_workers=a.workers > 0, pin_memory=True, worker_init_fn=ignore_sigint))
     pair_it = None
     if a.pairs:
         pairs = Pairs(a.pairs, s)
@@ -476,11 +456,10 @@ def main():
             raise SystemExit(f"no usable {s}x pair-*.bin files in {a.pairs} (play with open-player --collect {a.pairs})")
         if pairs.skipped:
             print(f"skipping {pairs.skipped} pair files in {a.pairs}: damaged, not {s}x, or another crop size")
-        pair_it = iter(DataLoader(pairs, batch_size=a.batch, num_workers=min(a.workers, 2),
-                                  persistent_workers=a.workers > 0, pin_memory=True, worker_init_fn=ignore_sigint))
+        pair_it = pair_loader()
         print(f"{len(pairs.files)} RTX VSR pair files, weight {a.pairs_weight}")
 
-    stop = []  # Ctrl+C / the panel's Stop / the player's training.stop file: finish this step, save, exit
+    stop = []  # Ctrl+C / the player's training.stop file: finish this step, save, exit
     signal.signal(signal.SIGINT, lambda *_: stop.append(1))
     t0, it = time.time(), iter(data)
     t0_step, status_at, sps = start, 0.0, 0.0  # the speed since t0; when the status was last written
@@ -494,7 +473,8 @@ def main():
 
                 with torch.autocast("cuda", torch.bfloat16):
                     outs, flows = unroll(model, lr)
-                    touts = teacher_outputs(teacher, lr) if teacher else None
+                    with torch.no_grad():
+                        touts = unroll(teacher, lr)[0] if teacher else None
                     loss = pixel_loss(outs, hr, touts, a.distill)
                     if a.fft_loss:
                         fft = sum(fft_loss(out, hr[:, t]) for t, out in enumerate(outs))
@@ -529,9 +509,7 @@ def main():
                 data = loader()
                 it = iter(data)
                 if pair_it:
-                    pair_it = iter(DataLoader(pairs, batch_size=a.batch, num_workers=min(a.workers, 2),
-                                              persistent_workers=a.workers > 0, pin_memory=True,
-                                              worker_init_fn=ignore_sigint))
+                    pair_it = pair_loader()
         dg.end(step, loss, gnorm, g["lr"])
 
         if step % 100 == 0:

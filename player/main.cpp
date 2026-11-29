@@ -28,6 +28,7 @@
 #include <string>
 
 #include "diag.h"
+#include "paths.h"
 #include "imgui.h"
 #include "imgui_impl_sdl3.h"
 #include "imgui_impl_vulkan.h"
@@ -36,7 +37,7 @@
 #include "media.h"
 #include "theme.h"
 #include "ui.h"
-#include "vsr.h"
+#include "upscalers.h"
 #include "collect.h"
 #include "settings.h"
 #include "build_info.h"  // generated: OPEN_PLAYER_BUILD
@@ -47,27 +48,12 @@
 #include "training_run.h"
 #include "captions.h"
 #include "keepup.h"
+#include "selftest.h"
+#include "cmdline.h"
+#include "job.h"
 #include "update.h"
-#ifdef HAVE_RTX_VSR
-#include "rtx_vsr.h"
-#endif
-
-static const char* USAGE =
-    "usage: open-player [video] [--model vsr.onnx] [--no-vsr] [--no-rtx] [--stats] [--screen N] [--fullscreen]\n"
-    "no video (or double-clicked): pick one in a file dialog; cancel quits\n"
-    "--no-rtx: on Windows, upscale with Pixel Flow (our model) instead of NVIDIA RTX VSR\n"
-    "--cpu-decode: decode on the CPU instead of NVDEC (upscaling stays on the GPU)\n"
-    "--start T [--paused]: start T seconds in (paused); the player reopens itself this way after a settings change\n"
-    "--collect DIR: on Windows with RTX VSR, save clips and their RTX upscale to DIR for train.py --pairs (2 GB cap)\n"
-    "--screen N: play on monitor N (1 = first; --check lists them); upscaling is planned for that monitor\n"
-    "       open-player --selftest [vsr.onnx]   compare the TensorRT engine against PyTorch\n"
-    "       open-player --check [vsr.onnx]      test each part of the setup on its own\n"
-    "--stats: print a JSON line of timings every second (the control panel's Diagnostics reads these)\n"
-    "keys:  space pause | left/right seek 5s | up/down volume | v VSR on/off | f or double-click fullscreen\n"
-    "       click the bar at the bottom to seek | q quit\n";
 
 
-// --check: tries each part of the pipeline on its own and says which one is broken.
 // The connected monitors in SDL's order (index + 1 = --screen N); ids, when given, gets their SDL ids.
 static std::vector<ScreenInfo> list_screens(std::vector<SDL_DisplayID>* ids = nullptr) {
     std::vector<ScreenInfo> out;
@@ -86,8 +72,8 @@ static std::vector<ScreenInfo> list_screens(std::vector<SDL_DisplayID>* ids = nu
     return out;
 }
 
-static int check(const char* model, TrtFrom trt_from, const std::string& trt_ver, const std::string& trt_why,
-                 Engine engine, int rtx_minor) {
+// --check: tries each part of the pipeline on its own and says which one is broken.
+static int check(const char* model, const EngineProbe& probe) {
     printf("Open Player %s\nLog: %s\n", OPEN_PLAYER_BUILD, log_file().c_str());
     int fails = 0;
     auto line = [&](const char* verdict, const char* what, const std::string& detail) {
@@ -143,8 +129,7 @@ static int check(const char* model, TrtFrom trt_from, const std::string& trt_ver
         SDL_Quit();
     } else line("FAIL", "SDL", SDL_GetError());
 
-    std::string tl = trt_line(trt_from, trt_ver, trt_why).substr(10);  // without "TensorRT: "
-    line(trt_from != TrtFrom::None ? "PASS" : "WARN", "TensorRT", tl);
+    line(probe.trt_from != TrtFrom::None ? "PASS" : "WARN", "TensorRT", probe.trt_desc());
 #ifdef HAVE_RTX_VSR
     bool rtx = RtxVsr::selftest() == 0;
     line(rtx ? "PASS" : "WARN", "RTX VSR", rtx ? "NVIDIA RTX Video Super Resolution works"
@@ -155,8 +140,8 @@ static int check(const char* model, TrtFrom trt_from, const std::string& trt_ver
     printf("INFO  %s\nINFO  %s\n", rtx_vsr_line(true, rtx).c_str(), driver_line().c_str());
     // no model is normal: nobody gets one, everyone trains their own Pixel Flow
     if (!std::filesystem::exists(model)) line("INFO", "Model", std::string(model) + " not found: train your own Pixel Flow");
-    else if (engine == Engine::None) line("WARN", "Model", std::string(model) + ": needs TensorRT for RTX to run");
-    else line(Vsr::selftest(model, engine, rtx_minor) == 0 ? "PASS" : "FAIL", "Model", model);
+    else if (probe.engine == Engine::None) line("WARN", "Model", std::string(model) + ": needs TensorRT for RTX to run");
+    else line(Vsr::selftest(model, probe.engine, probe.rtx_minor) == 0 ? "PASS" : "FAIL", "Model", model);
     printf(fails ? "%d problem(s) found\n" : "all good\n", fails);
     return fails ? 1 : 0;
 }
@@ -169,7 +154,7 @@ int main(int argc, char** argv) {
     // DLLs never come from the current folder (with "Open with" that's the video's folder: Downloads, a share)
     SetDllDirectoryW(L"");
     // A windowed program (no console window of its own). Started from a terminal, print there (--check, --version,
-    // usage); redirected (tests, the control panel) the pipes are used as they are. The log file gets it either way.
+    // usage); redirected (tests) the pipes are used as they are. The log file gets it either way.
     auto no_handle = [](DWORD h) {  // not a pipe or a file: nothing, or a console handle we must attach to first
         DWORD t = GetFileType(GetStdHandle(h));
         // shortcut: ">NUL" is a character device too and so still prints to the terminal; telling it apart from an
@@ -181,30 +166,17 @@ int main(int argc, char** argv) {
         if (no_handle(STD_ERROR_HANDLE)) freopen("CONOUT$", "w", stderr);
     }
 #endif
-    const char *path = nullptr, *model = "vsr.onnx", *collect_dir = nullptr, *engine_flag = nullptr;
-    bool vsr_on = true, selftest = false, checking = false, stats = false, fullscreen = false, want_rtx = true,
-         cpu_decode = false, start_paused = false, model_given = false;
-    int screen = 0;  // --screen N, counted from 1; 0 = the primary display
-    double start_at = -1;  // --start T: seconds; < 0: from the beginning
-    for (int i = 1; i < argc; i++) {
-        if (!strcmp(argv[i], "--model") && i + 1 < argc) model = argv[++i], model_given = true;
-        else if (!strcmp(argv[i], "--start") && i + 1 < argc) start_at = std::max(0.0, atof(argv[++i]));
-        else if (!strcmp(argv[i], "--paused")) start_paused = true;
-        else if (!strcmp(argv[i], "--screen") && i + 1 < argc) screen = atoi(argv[++i]);
-        else if (!strcmp(argv[i], "--collect") && i + 1 < argc) collect_dir = argv[++i];
-        else if (!strcmp(argv[i], "--no-vsr")) vsr_on = false;
-        else if (!strcmp(argv[i], "--no-rtx")) want_rtx = false;
-        else if (!strcmp(argv[i], "--cpu-decode")) cpu_decode = true;
-        else if (!strcmp(argv[i], "--fullscreen")) fullscreen = true;
-        else if (!strcmp(argv[i], "--stats")) stats = true;
-        else if (!strcmp(argv[i], "--selftest")) selftest = true;
-        else if (!strcmp(argv[i], "--engine") && i + 1 < argc) engine_flag = argv[++i];  // developers: full|rtx
-        else if (!strcmp(argv[i], "--check")) checking = true;
-        else if (!strcmp(argv[i], "--uitest")) return ui_selftest();
-        else if (!strcmp(argv[i], "--version")) return printf("Open Player %s\n", OPEN_PLAYER_BUILD), 0;
-        else if (argv[i][0] != '-') (selftest || checking ? (model_given = true, model) : path) = argv[i];
-        else return fputs(USAGE, stderr), 2;
-    }
+    const Args args = parse_args(std::vector<std::string>(argv, argv + argc));
+    if (args.mode == Args::Usage) return fputs(USAGE, stderr), 2;
+    if (args.mode == Args::Uitest) return run_selftests();
+    if (args.mode == Args::Version) return printf("Open Player %s\n", OPEN_PLAYER_BUILD), 0;
+    const bool selftest = args.mode == Args::Selftest, checking = args.mode == Args::Check, stats = args.stats,
+               start_paused = args.paused, model_given = args.model_given;
+    const char *path = args.video.empty() ? nullptr : args.video.c_str(), *model = args.model.c_str(),
+               *collect_dir = args.collect.empty() ? nullptr : args.collect.c_str();
+    bool vsr_on = !args.no_vsr, fullscreen = args.fullscreen, want_rtx = !args.no_rtx, cpu_decode = args.cpu_decode;
+    int screen = args.screen;
+    const double start_at = args.start;
     // saved settings, with this run's flags on top; only the settings card and the volume change `saved`
     Settings saved = load_settings(settings_file()), cfg = saved;
     if (!want_rtx && cfg.upscaler == Upscaler::Rtx) cfg.upscaler = Upscaler::PixelFlow;
@@ -228,26 +200,16 @@ int main(int argc, char** argv) {
         if (found_model.empty() && installed_copy() && !model_given)  // not the current folder's: where it belongs
             model = (found_model = where[0].u8string()).c_str();
     }
-    // TensorRT, for Pixel Flow: loaded now from known folders only, so the player runs without it
-    std::string trt_ver, trt_why;
-    finish_pending_addon_removal();  // "Remove" while its DLLs were in use
-    finish_pending_training_removal();
-    TrtFrom trt_from = load_tensorrt(saved.trt_folder, trt_ver, trt_why);
-    // TensorRT for RTX: Pixel Flow's engine when the full TensorRT isn't there (its DLL is big: loaded only then)
-    std::string rtx_ver, rtx_why = "not needed: the full TensorRT is there";
-    int rtx_minor = -1;
-    finish_pending_rtx_removal();
-    const bool force_rtx = engine_flag && !strcmp(engine_flag, "rtx"), force_full = engine_flag && !strcmp(engine_flag, "full");
-    const bool rtx_ok = (trt_from == TrtFrom::None || force_rtx) && !force_full &&
-                        load_trt_rtx(saved.rtx_folder, rtx_ver, rtx_minor, rtx_why);
-    const Engine engine = force_rtx ? (rtx_ok ? Engine::Rtx : Engine::None)
-                                    : choose_engine(trt_from != TrtFrom::None, rtx_ok && !force_full);
-    fprintf(stderr, "%s\n", engine_line(engine, trt_line(trt_from, trt_ver, trt_why), rtx_ver, rtx_why).c_str());
+    // "Remove" while in use leaves an add-on for this start, before anything loads it
+    for (const Addon* a : {&TENSORRT_ADDON, &TRT_RTX_ADDON, &TRAINING_ADDON}) finish_pending_removal(*a);
+    // Pixel Flow's engine: loaded now from known folders only, so the player runs without it
+    const EngineProbe probe = probe_engine(saved.trt_folder, saved.rtx_folder, args.engine);
+    fprintf(stderr, "%s\n", probe.engine_line().c_str());
     if (selftest)
-        return engine == Engine::None ? fprintf(stderr, "no Pixel Flow engine: %s; TensorRT for RTX: %s\n",
-                                                trt_line(trt_from, trt_ver, trt_why).c_str(), rtx_why.c_str()), 1
-                                      : Vsr::selftest(model, engine, rtx_minor);
-    if (checking) return check(model, trt_from, trt_ver, trt_why, engine, rtx_minor);
+        return probe.engine == Engine::None ? fprintf(stderr, "no Pixel Flow engine: %s; TensorRT for RTX: %s\n",
+                                                      probe.trt_line().c_str(), probe.rtx_why.c_str()), 1
+                                            : Vsr::selftest(model, probe.engine, probe.rtx_minor);
+    if (checking) return check(model, probe);
     // open-player.log, for playback only (a --check must not push the last crash's log out to .old.log): everything
     // below that goes to stderr is also saved, with the libraries' own messages
     // shortcut: a chain of reopens can grow the log past the 5 MB cap (counted per process); fine while reopens are few
@@ -262,8 +224,8 @@ int main(int argc, char** argv) {
         atexit(stop_log);
         fprintf(stderr, "Open Player %s\n", OPEN_PLAYER_BUILD);
     } else fprintf(stderr, "log: can't write %s, running without a log file\n", log_file().c_str());
-    fprintf(stderr, "%s%s\n%s\n", engine_line(engine, trt_line(trt_from, trt_ver, trt_why), rtx_ver, rtx_why).c_str(),
-            engine == Engine::None ? (" (TensorRT for RTX: " + rtx_why + ")").c_str() : "", driver_line().c_str());
+    fprintf(stderr, "%s%s\n%s\n", probe.engine_line().c_str(),
+            probe.engine == Engine::None ? (" (TensorRT for RTX: " + probe.rtx_why + ")").c_str() : "", driver_line().c_str());
     // double-clicked with no video: ask for one, like the Open button (cancel quits)
     struct Pick {
         std::string file;
@@ -290,16 +252,16 @@ int main(int argc, char** argv) {
     }
 
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO)) return fprintf(stderr, "SDL: %s\n", SDL_GetError()), 1;
-    std::vector<SDL_DisplayID> ids;
-    std::vector<ScreenInfo> screens = list_screens(&ids);
-    int n_disp = (int)ids.size();
+    std::vector<SDL_DisplayID> screen_ids;
+    std::vector<ScreenInfo> monitors = list_screens(&screen_ids);
+    int n_disp = (int)screen_ids.size();
     if (!screen && !cfg.screen.empty()) {  // the saved monitor, found by name and size; gone: the primary
-        int i = match_screen(screens, cfg.screen);
-        if (i < n_disp && !screens[i].primary) screen = i + 1;
+        int i = match_screen(monitors, cfg.screen);
+        if (i < n_disp && !monitors[i].primary) screen = i + 1;
     }
     if (screen > n_disp) fprintf(stderr, "no screen %d: this machine has %d, playing on the primary one\n", screen, n_disp),
                          screen = 0;
-    SDL_DisplayID screen_id = !screen ? SDL_GetPrimaryDisplay() : screen > 0 && screen <= n_disp ? ids[screen - 1] : 0;
+    SDL_DisplayID screen_id = !screen ? SDL_GetPrimaryDisplay() : screen > 0 && screen <= n_disp ? screen_ids[screen - 1] : 0;
     if (!screen_id) return fprintf(stderr, "no screen %d: this machine has %d (see --check)\n", screen, n_disp), 2;
     // hidden until we know the video size; Vulkan needs the window first to choose the GPU
     SDL_Window* win = SDL_CreateWindow("Open Player", 1280, 720,
@@ -325,12 +287,9 @@ int main(int argc, char** argv) {
         if (!media.open(path, disp.cuda_device(), !cpu_decode)) return 1;
         media.set_paused(true);  // nothing plays while the upscalers get ready (a TensorRT engine build takes a minute)
         int w = media.width(), h = media.height();
-        // Like RTX VSR: only upscale video smaller than the screen in both directions. A 4K video on a 4K screen,
-        // including 3840x1608 widescreen, would be blown up to 8K (7 fps on an RTX 5080) just to be shrunk back.
         int screen_w = 0, screen_h = 0;
         if (const SDL_DisplayMode* m = SDL_GetDesktopDisplayMode(screen_id))
             screen_w = (int)std::lround(m->w * m->pixel_density), screen_h = (int)std::lround(m->h * m->pixel_density);
-        bool worth_it = !screen_h || (w < screen_w && h < screen_h);
 
         // show the window now: building a TensorRT engine for a new resolution takes up to a minute
         SDL_Rect area;
@@ -356,58 +315,22 @@ int main(int argc, char** argv) {
             SDL_SetWindowFullscreen(win, true), SDL_SyncWindow(win);
         SDL_PumpEvents();
 
-        // when the network's fixed factor would overshoot the screen (1440p x2 = 5K on a 4K screen), shrink the
-        // video first so the output lands exactly on it: 2560x1440 -> 1920x1080 -> 3840x2160. Gives up a little
-        // source detail for 25 ms per frame instead of 46 (which dropped 1440p30 to 18 fps with the standard model).
-        // The plan uses Pixel Flow's factor, or 2x without a model (RTX VSR follows the same plan).
-        int ms = worth_it ? Vsr::model_scale(model) : 0, nw = w, nh = h;
-        if (worth_it && ms <= 0) ms = 2;
-        if (ms > 0 && screen_h && (w * ms > screen_w || h * ms > screen_h)) {
-            double k = std::fmin((double)screen_w / (w * ms), (double)screen_h / (h * ms));
-            nw = (int)std::lround(w * k) & ~1, nh = (int)std::lround(h * k) & ~1;
-            fprintf(stderr, "VSR: shrinking %dx%d to %dx%d first, so %dx lands on the %dx%d screen\n", w, h, nw, nh,
-                    ms, screen_w, screen_h);
-        }
-        // Pixel Flow: needs your own trained model and TensorRT. Nobody gets a model with the player.
-        Vsr vsr;
-        bool model_there = std::filesystem::exists(std::filesystem::u8path(model));
-        bool have_pxf = worth_it && model_there && engine != Engine::None && vsr.open(model, nw, nh, st, engine, rtx_minor);
-        bool shrink = have_pxf && (nw != w || nh != h);
-        __half* full = nullptr;  // full-size RGB frame, when it gets shrunk before the network
-        if (shrink) cudaMalloc(&full, 3ull * w * h * 2);
-        if (!worth_it)
-            fprintf(stderr, "VSR off: the video (%dx%d) already fills the screen (%dx%d)\n", w, h, screen_w, screen_h);
-        else if (!have_pxf)
-            fprintf(stderr, "Pixel Flow: %s\n", !model_there ? "no model (vsr.onnx): train your own to use it"
-                                                : engine == Engine::None ? "needs TensorRT for RTX (Settings > Upscaling)"
-                                                                           : "couldn't load the model");
-        int s = have_pxf ? vsr.scale() : worth_it ? ms : 1;
-        // NVIDIA RTX VSR goes first on Windows, and whenever Pixel Flow can't run; Pixel Flow when chosen, and on Linux.
+        Upscalers ups;
+        if (!ups.open(w, h, screen_w, screen_h, model, probe, vsr_on, want_rtx, st,
+                      cfg.upscaler != Upscaler::Off ? cfg.upscaler : saved.upscaler))
+            return fprintf(stderr, "VSR: out of GPU memory\n"), 1;
+        const int s = ups.s, nw = ups.nw, nh = ups.nh;
 #ifdef HAVE_RTX_VSR
-        RtxVsr rtx;
-        // otherwise opened on first use (settings card, V after --no-vsr)
-        bool rtx_tried = worth_it && vsr_on && (want_rtx || !have_pxf);
-        bool rtx_ok = rtx_tried && rtx.open(w, h, nw * s, nh * s, st);
-        bool use_rtx = rtx_ok;
-        fprintf(stderr, "%s\n", rtx_vsr_line(rtx_tried, rtx_ok).c_str());
         Collector col;
-        bool collecting = collect_dir && use_rtx && col.open(collect_dir, w, h, nw * s, nh * s, s, st);
+        bool collecting = collect_dir && ups.on && ups.rtx && col.open(collect_dir, w, h, nw * s, nh * s, s, st);
         if (collect_dir)
             fprintf(stderr, collecting ? "collect: saving RTX VSR training pairs in %s\n"
                                        : "collect: off (needs RTX VSR at exactly 2x - no shrinking to fit the screen -, "
                                          "a video of at least 128x128, and %s writable and under 2 GB)\n",
                     collect_dir);
 #else
-        bool use_rtx = false, rtx_ok = false, rtx_tried = false;
-        (void)want_rtx;
         if (collect_dir) fprintf(stderr, "collect: needs NVIDIA RTX VSR, which this build doesn't have\n");
 #endif
-        bool have_vsr = have_pxf || rtx_ok;  // something can upscale (grows when RTX VSR opens later)
-        vsr_on &= have_vsr;
-        if (have_vsr) fprintf(stderr, "VSR: %s\n", !vsr_on ? "off" : use_rtx ? "NVIDIA RTX Video Super Resolution"
-                                                                             : "Pixel Flow");
-        __half* plain = nullptr;  // RGB frame when there is no Pixel Flow engine to borrow the input buffer from
-        if (!have_pxf) cudaMalloc(&plain, 3ull * w * h * 2);
         if (!disp.alloc(std::max(w, nw * s), std::max(h, nh * s))) return fprintf(stderr, "display: out of GPU memory\n"), 1;
 
         const double dur = media.duration();
@@ -424,11 +347,7 @@ int main(int argc, char** argv) {
         save_recent(recent_file(), recent);
         recent = existing_only(recent);  // once: on WSL each check of a /mnt/c path is slow
         int serial = media.serial(), sw = 0, sh = 0, frames_shown = 0;
-        // Pixel Flow keeping up (keepup.h): one window at a time, restarted by a seek
-        KeepUp keep;
-        int keep_serial = serial, keep_n = 0;
-        double keep_from = -1, keep_ms = 0;  // keep_from: set at the first report (now() comes later)
-        bool keep_gave_up = false;  // once per video: a fall-back (or its notice) never repeats
+        KeepUpMeter keep_up;  // Pixel Flow keeping up (keepup.h)
         float volume = cfg.remember_volume ? cfg.volume : 1;
         media.set_volume(volume);
         bool volume_unsaved = false;  // saved at most once a second while it changes, and on quit
@@ -507,56 +426,19 @@ int main(int argc, char** argv) {
             post(volume > 0 ? ICON_VOLUME : ICON_VOLUME_OFF, "Volume " + std::to_string((int)std::lround(volume * 100)) + "%",
                  notice_level(volume));
         };
-        auto dims = [](int a, int b) { return std::to_string(a) + "x" + std::to_string(b); };
-        auto describe_vsr = [&] {  // the info overlay's upscaler line
-            return !have_vsr ? std::string(worth_it ? "none" : "off (fills screen)")
-                   : !vsr_on && !have_pxf ? std::string("off")
-                   : use_rtx ? "NVIDIA RTX, " + dims(w, h) + " -> " + dims(nw * s, nh * s)  // full-size in
-                             : "Pixel Flow " + std::to_string(s) + "x, " + dims(nw, nh) + " -> " + dims(nw * s, nh * s) +
-                                   (shrink ? " (shrunk from " + dims(w, h) + ")" : "");
-        };
-        std::string vsr_desc = describe_vsr();
-        // the upscaler V and the badge turn back on: the last one chosen in settings (or the default)
-        Upscaler chosen = vsr_on ? (use_rtx ? Upscaler::Rtx : Upscaler::PixelFlow)  // what actually runs
-                          : cfg.upscaler != Upscaler::Off ? cfg.upscaler
-                          : saved.upscaler != Upscaler::Off ? saved.upscaler : Upscaler::Rtx;
-#ifndef HAVE_RTX_VSR
-        if (chosen == Upscaler::Rtx) chosen = Upscaler::PixelFlow;  // this build has no RTX VSR: no false warning
-#endif
         // live switch; false when that upscaler can't run here (no model, or no RTX VSR on this GPU/driver)
         auto set_upscaler = [&](Upscaler u) {
-            if (!worth_it) return false;
-            std::string why;  // the chosen upscaler can't run here: say why, keep what can
-            if (u == Upscaler::Rtx) {
-#ifdef HAVE_RTX_VSR
-                if (!rtx_tried) rtx_tried = true, rtx_ok = rtx.open(w, h, nw * s, nh * s, st);
-#endif
-                if (!rtx_ok) why = "NVIDIA RTX isn't available on this GPU or driver";
-            } else if (u == Upscaler::PixelFlow && !have_pxf) {
-                why = !model_there                ? "Pixel Flow needs your own trained model (vsr.onnx)"
-                      : engine == Engine::None ? "Pixel Flow needs TensorRT for RTX: Download in Settings > Upscaling"
-                                                  : "Pixel Flow: the model couldn't be loaded (see the log)";
-#ifdef HAVE_RTX_VSR
-                if (!rtx_tried) rtx_tried = true, rtx_ok = rtx.open(w, h, nw * s, nh * s, st);  // the fallback
-#endif
-            }
-            have_vsr = have_pxf || rtx_ok;
-            if (!why.empty()) u = u == Upscaler::Rtx && have_pxf ? Upscaler::PixelFlow
-                                 : u == Upscaler::PixelFlow && rtx_ok ? Upscaler::Rtx : Upscaler::Off;
-            const bool ok = why.empty();
-            if (u != Upscaler::Off) chosen = u;
-            vsr_on = u != Upscaler::Off, use_rtx = u == Upscaler::Rtx;
+            if (!ups.worth_it) return false;
+            const std::string why = ups.set(u);  // the chosen upscaler can't run here: say why, keep what can
             reset = true, step |= paused, drop_ahead();  // paused: show the change now
             if (paused && media.finished()) seek(pos);   // at the end no frame is queued: decode the last one again
-            vsr_desc = describe_vsr();
-            post(ICON_SPARKLES, !ok          ? why
-                                : !vsr_on   ? std::string("VSR off")
-                                : use_rtx   ? "NVIDIA RTX, " + std::to_string(s) + "x"
-                                            : "Pixel Flow, " + std::to_string(s) + "x",
-                 -1, ok ? 1 : 2);
-            return ok;
+            post(ICON_SPARKLES, !why.empty() ? why
+                                : !ups.on    ? std::string("VSR off")
+                                             : (ups.rtx ? "NVIDIA RTX, " : "Pixel Flow, ") + std::to_string(s) + "x",
+                 -1, why.empty() ? 1 : 2);
+            return why.empty();
         };
-        auto toggle_vsr = [&] { set_upscaler(vsr_on ? Upscaler::Off : chosen); };  // V, the badge: not saved
+        auto toggle_vsr = [&] { set_upscaler(ups.on ? Upscaler::Off : ups.chosen); };  // V, the badge: not saved
         double seek_to = NAN;  // a key seek whose frame isn't shown yet: the next key seek builds on it
         auto key_seek = [&](double dt) {  // the seek bar shows its own position, so only keys post a notice
             double t = std::fmax(0, (std::isnan(seek_to) ? pos : seek_to) + dt);
@@ -574,20 +456,41 @@ int main(int argc, char** argv) {
         auto toggle_fullscreen = [&] { SDL_SetWindowFullscreen(win, !(SDL_GetWindowFlags(win) & SDL_WINDOW_FULLSCREEN)); };
         // replaces this process with the player run with args (open another video, reopen after a settings change)
         double position_saved_at = now();
-        TrainingStatus training;  // the Training tab's training.json, read once a second while it's open
-        bool training_known = false;
-        double training_read_at = -10;
         auto save_position = [&] {  // this video's spot, for "Remember where I left off"
             position_saved_at = now();
             if (!frames_shown) return;  // quit before the first frame: pos is still 0, keep the saved spot
             save_positions(positions_file(), positions_add(load_positions(positions_file()), video_path, pos));
         };
-        std::function<void()> stop_downloads;  // set below, once the downloads exist
-        auto restart_with = [&](std::vector<std::string> args, const std::string& video) {
-            if (stop_downloads) stop_downloads();  // cancelled (partial files deleted), not cut off by the restart
-            vsr.save_cache();  // _execv skips destructors: TensorRT for RTX's compiled kernels, for the next start
+        // the work that runs on threads of its own: the TensorRT add-on downloads and the update's download, and
+        // training's (its add-on, its export, the count of the videos to train on)
+        Job addon_job, rtx_job, upd_job;
+        Job* const jobs[] = {&addon_job, &rtx_job, &upd_job};
+        TrainingSession training([] {
+            int n = 0;
+            return cudaGetDeviceCount(&n) == cudaSuccess && n > 0;
+        }());
+        if (!cfg.train_videos.empty()) training.set_videos(cfg.train_videos);
+        auto save_prefs = [&] {
+            if (!save_settings(settings_file(), saved))
+                fprintf(stderr, "settings: can't save %s\n", settings_file().c_str());
+            volume_unsaved = false;
+        };
+        // a setting changed in the card: this run and the saved file both
+        auto set_pref = [&](auto Settings::*field, const auto& value) {
+            saved.*field = cfg.*field = value;
+            save_prefs();
+        };
+        // what restarting and quitting both leave in order: downloads cancelled (partial files deleted; the training
+        // run itself keeps going), the compiled kernels, where you are, the volume
+        auto finish = [&] {
+            for (Job* j : jobs) j->stop();
+            training.stop();
             if (cfg.remember_position) save_position();
-            if (volume_unsaved) save_settings(settings_file(), saved);
+            if (volume_unsaved) save_prefs();
+        };
+        auto restart_with = [&](std::vector<std::string> args, const std::string& video) {
+            finish();
+            ups.save_cache();  // _execv skips destructors: the compiled kernels for the next start
             fprintf(stderr, "reopening: %s\n", video.c_str());
             stop_log();  // this one's last lines must reach the file before the new process appends to it
 #ifdef _WIN32
@@ -612,6 +515,14 @@ int main(int argc, char** argv) {
         };
         // Opening another file restarts the player on it with the same arguments: every buffer, the engine and
         // the window size depend on the video, so a fresh start is the simple, safe way to switch.
+        // how this run plays now, for a restart; keep_screen: stay on this monitor (else the saved one)
+        auto live_now = [&](bool keep_screen) {
+            LiveState l{(SDL_GetWindowFlags(win) & SDL_WINDOW_FULLSCREEN) != 0, ups.can_upscale() && !ups.on, ups.on && !ups.rtx,
+                        cfg.cpu_decode};
+            for (size_t i = 0; keep_screen && i < screen_ids.size(); i++)
+                if (screen_ids[i] == screen_id) l.screen = (int)i + 1;
+            return l;
+        };
         auto open_video = [&](const std::string& p) {
             // the new process records it in recent files once it opened; a folder or a missing file would
             // otherwise end playback for nothing
@@ -619,14 +530,7 @@ int main(int argc, char** argv) {
                 post(ICON_X, "Can't play " + std::filesystem::path(p).filename().string(), -1, 2);
                 return (void)fprintf(stderr, "can't open %s: not a playable video\n", p.c_str());
             }
-            std::vector<std::string> args = restart_args(std::vector<std::string>(argv, argv + argc), p);
-            // keep how it plays now: fullscreen and VSR off survive the restart
-            args.erase(std::remove_if(args.begin() + 1, args.end(),
-                                      [](const std::string& a) { return a == "--fullscreen" || a == "--no-vsr"; }),
-                       args.end());
-            if (SDL_GetWindowFlags(win) & SDL_WINDOW_FULLSCREEN) args.push_back("--fullscreen");
-            if (have_vsr && !vsr_on) args.push_back("--no-vsr");
-            restart_with(args, p);
+            restart_with(reopen_args(std::vector<std::string>(argv, argv + argc), p, live_now(true)), p);
         };
         // the dialog answers from another thread: hand the path to the main loop as an event
         auto show_open_dialog = [&] {
@@ -639,88 +543,26 @@ int main(int argc, char** argv) {
                 },
                 nullptr, win, VIDEO_FILTERS, 2, nullptr, false);
         };
-        auto show_folder_dialog = [&] {  // your own TensorRT 11.x; arrives as SDL_EVENT_USER with code 1
+        enum Picked { PickedVideo, PickedTensorRT, PickedTrainVideos };  // a dialog's answer: SDL_EVENT_USER's code
+        auto show_folder_dialog = [&] {  // your own TensorRT folder
             SDL_ShowOpenFolderDialog(
                 [](void*, const char* const* dirs, int) {
                     if (!dirs || !dirs[0]) return;
                     SDL_Event ev{SDL_EVENT_USER};
-                    ev.user.code = 1, ev.user.data1 = SDL_strdup(dirs[0]);
+                    ev.user.code = PickedTensorRT, ev.user.data1 = SDL_strdup(dirs[0]);
                     SDL_PushEvent(&ev);
                 },
                 nullptr, win, nullptr, false);
         };
-        // the TensorRT add-on download runs on its own thread; the card shows its progress
-        std::thread addon_thread;
-        std::atomic<bool> addon_running{false}, addon_done{false}, addon_cancel{false};
-        std::atomic<uint64_t> addon_got{0};
-        bool addon_ok = false;
-        std::string addon_error;
-        auto stop_addon = [&] {
-            if (addon_thread.joinable()) addon_cancel = true, addon_thread.join();
-        };
-        // the TensorRT for RTX add-on download, the same way
-        std::thread rtx_thread;
-        std::atomic<bool> rtx_running{false}, rtx_done{false}, rtx_cancel{false};
-        std::atomic<uint64_t> rtx_got{0};
-        bool rtx_dl_ok = false;
-        std::string rtx_dl_error;
-        auto stop_rtx = [&] {
-            if (rtx_thread.joinable()) rtx_cancel = true, rtx_thread.join();
-        };
-        // Training from the player: the Training add-on's download (then the start it was for), the export, and a
-        // count of the videos in the chosen folder each run on a thread of their own
-        std::thread tr_thread, ex_thread, count_thread;
-        std::atomic<bool> tr_running{false}, tr_done{false}, tr_cancel{false}, ex_running{false}, ex_done{false};
-        std::atomic<uint64_t> tr_got{0};
-        std::atomic<int> video_count{-1};
-        std::atomic<bool> count_cancel{false};
-        bool tr_ok = false, ex_ok = false, tr_alive = false, tr_current = false;
-        std::string tr_error, ex_error, training_error;
-        StartMode tr_mode = StartMode::New;
-        int tr_addon = training_addon_installed();
-        bool tr_ckpt = has_checkpoint(), tr_best = has_best();
-        const bool gpu_ok = [] {
-            int n = 0;
-            return cudaGetDeviceCount(&n) == cudaSuccess && n > 0;
-        }();
-        auto count_videos = [&](const std::string& dir) {
-            if (count_thread.joinable()) count_cancel = true, count_thread.join();
-            video_count = -1, count_cancel = false;
-            count_thread = std::thread([&video_count, &count_cancel, dir] {
-                static const char* exts[] = {".mp4", ".mkv", ".webm", ".mov", ".avi", ".m4v", ".ts"};  // train.py's
-                int n = 0;
-                std::error_code ec;
-                for (auto it = std::filesystem::recursive_directory_iterator(
-                         std::filesystem::u8path(dir), std::filesystem::directory_options::skip_permission_denied, ec);
-                     !ec && !count_cancel && it != std::filesystem::recursive_directory_iterator(); it.increment(ec)) {
-                    std::string x = it->path().extension().string();
-                    for (auto& c : x) c = (char)tolower((unsigned char)c);
-                    for (const char* e : exts) n += x == e;
-                }
-                if (!count_cancel) video_count = n;
-            });
-        };
-        if (!cfg.train_videos.empty()) count_videos(cfg.train_videos);
-
-        auto start_own_training = [&](StartMode m) {
-            std::string err;
-            if (start_training(cfg.train_videos, m, err)) training_error.clear(), training_read_at = -10;
-            else training_error = "Couldn't start training: " + err;
-        };
-        auto show_train_folder_dialog = [&] {  // the videos to train on; arrives as SDL_EVENT_USER with code 2
+        auto show_train_folder_dialog = [&] {  // the videos to train on
             SDL_ShowOpenFolderDialog(
                 [](void*, const char* const* dirs, int) {
                     if (!dirs || !dirs[0]) return;
                     SDL_Event ev{SDL_EVENT_USER};
-                    ev.user.code = 2, ev.user.data1 = SDL_strdup(dirs[0]);
+                    ev.user.code = PickedTrainVideos, ev.user.data1 = SDL_strdup(dirs[0]);
                     SDL_PushEvent(&ev);
                 },
                 nullptr, win, nullptr, false);
-        };
-        auto stop_training_threads = [&] {
-            if (tr_thread.joinable()) tr_cancel = true, tr_thread.join();
-            if (ex_thread.joinable()) ex_thread.join();  // an export takes seconds; its model would be half written
-            if (count_thread.joinable()) count_cancel = true, count_thread.join();
         };
         SDL_SetWindowTitle(win, std::filesystem::path(path).filename().string().c_str());
         if (start_at >= 0) seek(start_position(start_at, dur));  // reopened after a settings change
@@ -733,26 +575,14 @@ int main(int argc, char** argv) {
 
         // the settings card (S, the gear, the menu); OPEN_PLAYER_SHOW_SETTINGS=1 opens it at start (timing tests)
         bool settings_open = getenv("OPEN_PLAYER_SHOW_SETTINGS") != nullptr;
-        std::vector<SDL_DisplayID> screen_ids;
-        std::vector<ScreenInfo> monitors = list_screens(&screen_ids);
         std::vector<std::string> pending_restart;  // a reopen waits a moment so its notice gets drawn
         double restart_at = 0;
-        auto save_prefs = [&] {
-            if (!save_settings(settings_file(), saved))
-                fprintf(stderr, "settings: can't save %s\n", settings_file().c_str());
-            volume_unsaved = false;
-        };
         // keep_screen: a decoder change stays on this monitor; a monitor change goes to the saved one
         auto reopen = [&](const std::string& why, bool keep_screen) {
             post(ICON_SETTINGS, why, -1, 2);
             dirty = true;
-            pending_restart = reopen_args(std::vector<std::string>(argv, argv + argc), video_path, pos, paused);
-            int here = 0;
-            for (size_t i = 0; keep_screen && i < screen_ids.size(); i++)
-                if (screen_ids[i] == screen_id) here = (int)i + 1;
-            for (auto& f : live_flags(SDL_GetWindowFlags(win) & SDL_WINDOW_FULLSCREEN, have_vsr && !vsr_on,
-                                      vsr_on && !use_rtx, here))
-                pending_restart.push_back(f);
+            pending_restart = reopen_args(std::vector<std::string>(argv, argv + argc), video_path, live_now(keep_screen),
+                                          pos, paused);
             restart_at = now() + 0.25;
         };
         // Captions: the file's English tracks; on: the chosen one (the default: SDH first), off: a forced one only
@@ -774,7 +604,7 @@ int main(int argc, char** argv) {
             if (cap_track >= 0) fprintf(stderr, "captions: %s\n", cap_tracks[cap_track].name.c_str());
         };
         auto set_captions_on = [&](bool on, int pick) {
-            saved.captions = cfg.captions = on, save_prefs();  // remembered even for a file without captions
+            set_pref(&Settings::captions, on);  // remembered even for a file without captions
             if (cap_tracks.empty()) return post(ICON_BADGE_CC, on ? "Captions on (this video has no English ones)" : "Captions off", -1, 2);
             apply_captions(pick);
             post(ICON_BADGE_CC, cap_track >= 0 ? "Captions: " + cap_tracks[cap_track].name : std::string("Captions off"), -1, 2);
@@ -789,23 +619,15 @@ int main(int argc, char** argv) {
         // Updates, installed copies only: at most one check a day on its own thread (state shared, so the thread may
         // outlive a quick exit), then "Update now" in About downloads the signed installer and runs it.
         auto upd = std::make_shared<UpdateCheck>();
-        std::thread upd_check, upd_dl;
-        std::atomic<bool> upd_running{false}, upd_done{false}, upd_cancel{false};
-        std::atomic<uint64_t> upd_got{0}, upd_total{0};
-        std::string upd_path, upd_error;
-        bool upd_ok = false, upd_checking = false;
+        std::thread upd_check;
+        std::string upd_path;
+        bool upd_checking = false;
         const int my_build = build_number(OPEN_PLAYER_BUILD);
         if (installed_copy() && my_build > 0 &&
             due_for_check((long long)time(nullptr), saved.last_update_check, saved.check_updates)) {
             upd_checking = true;
             upd_check = std::thread([upd, my_build] { check_for_update(*upd, my_build); });
         }
-        stop_downloads = [&] {
-            stop_addon();
-            stop_rtx();
-            stop_training_threads();
-            if (upd_dl.joinable()) upd_cancel = true, upd_dl.join();
-        };
 
         while (running) {
             if (upd_checking && upd->done) {
@@ -816,42 +638,34 @@ int main(int argc, char** argv) {
                     post(ICON_SPARKLES, "Update available: build " + std::to_string(upd->info.build) + " (Settings)", -1, 4);
                 else if (!upd->error.empty()) fprintf(stderr, "update check: %s\n", upd->error.c_str());
             }
-            if (upd_done) {  // the installer is downloaded and checked: run it, the player closes
-                upd_dl.join(), upd_running = false, upd_done = false;
-                if (!upd_ok) post(ICON_X, "Update failed: " + upd_error, -1, 4);
+            if (upd_job.finished()) {  // the installer is downloaded and checked: run it, the player closes
+                if (!upd_job.ok) post(ICON_X, "Update failed: " + upd_job.error, -1, 4);
                 else if (save_prefs(), fprintf(stderr, "updating to build %d\n", upd->info.build), run_installer(upd_path, upd->info.sha256))
                     running = false;
                 else post(ICON_X, "Update failed: couldn't start the installer", -1, 4);
             }
-            if (upd_running && settings_open) dirty = true;
             if (cfg.remember_position && !paused && now() - position_saved_at >= 10) save_position();
             if (volume_unsaved && now() - volume_saved_at >= 1)
-                save_settings(settings_file(), saved), volume_unsaved = false, volume_saved_at = now();
-            if (addon_done) {  // the add-on download finished: load it by reopening, or say what went wrong
-                addon_thread.join(), addon_running = false, addon_done = false;
-                if (addon_ok) reopen("TensorRT installed: reopening...", true);
-                else if (!addon_cancel) post(ICON_X, "TensorRT: " + addon_error, -1, 4);
+                save_prefs(), volume_saved_at = now();
+            // an add-on arrived: load it by reopening, or say what went wrong (a cancel needs no word)
+            if (addon_job.finished()) {
+                if (addon_job.ok && !addon_job.cancelled()) reopen("TensorRT installed: reopening...", true);
+                else if (!addon_job.cancelled()) post(ICON_X, "TensorRT: " + addon_job.error, -1, 4);
             }
-            if (addon_running && settings_open) dirty = true;  // the progress bar moves
-            if (rtx_done) {
-                rtx_thread.join(), rtx_running = false, rtx_done = false;
-                if (rtx_dl_ok && !rtx_cancel) reopen("TensorRT for RTX installed: reopening...", true);
-                else if (!rtx_cancel) post(ICON_X, "TensorRT for RTX: " + rtx_dl_error, -1, 4);
+            if (rtx_job.finished()) {
+                if (rtx_job.ok && !rtx_job.cancelled()) reopen("TensorRT for RTX installed: reopening...", true);
+                else if (!rtx_job.cancelled()) post(ICON_X, "TensorRT for RTX: " + rtx_job.error, -1, 4);
             }
-            if (rtx_running && settings_open) dirty = true;
-            if (tr_done) {  // the Training add-on arrived (or didn't): start the run it was downloaded for
-                tr_thread.join(), tr_running = false, tr_done = false, tr_addon = training_addon_installed();
-                if (tr_ok) start_own_training(tr_mode);
-                else if (!tr_cancel) training_error = "Training add-on: " + tr_error;
-            }
-            if (tr_running && settings_open) dirty = true;
-            if (ex_done) {  // the export finished: load the new Pixel Flow by reopening
-                ex_thread.join(), ex_running = false, ex_done = false;
-                if (!ex_ok) training_error = ex_error;
-                else if (engine == Engine::None)
+            const TrainingSession::Tick tt = training.tick(now());
+            if (tt.model_ready) {  // a run's export: load the new Pixel Flow by reopening
+                if (probe.engine == Engine::None)
                     post(ICON_SPARKLES, "Pixel Flow is ready; it also needs TensorRT for RTX: Settings > Upscaling > Download", -1, 6);
                 else reopen("Loading your Pixel Flow...", true);
             }
+            if (tt.read && settings_open && cfg.settings_tab == TabTraining)
+                ui_redraw = std::max(ui_redraw, 1);  // paused, nothing else redraws: the tab must still update
+            for (Job* j : jobs) dirty |= j->running() && settings_open;  // its progress moves
+            dirty |= training.busy() && settings_open;
             if (!pending_restart.empty() && now() >= restart_at) {
                 restart_with(pending_restart, video_path);  // returns only if it failed
                 pending_restart.clear();
@@ -862,40 +676,20 @@ int main(int argc, char** argv) {
                 if (ui) ImGui_ImplSDL3_ProcessEvent(&e), ui_redraw = 2;
                 if (e.type == SDL_EVENT_QUIT) running = false;
                 else if (e.type == SDL_EVENT_DROP_FILE && e.drop.data) open_video(e.drop.data);
-                else if (e.type == SDL_EVENT_USER) {  // a file picked in the open dialog, or (code 1) a TensorRT folder
+                else if (e.type == SDL_EVENT_USER) {  // a file dialog's answer
                     std::string p = (char*)e.user.data1;
                     SDL_free(e.user.data1);
-                    std::error_code ec;
-                    auto f = std::filesystem::u8path(p);
-                    // NVIDIA's zip keeps the DLLs in bin\, so picking the unzipped folder itself works too
-                    if (e.user.code == 1 && !std::filesystem::exists(f / "nvinfer_11.dll", ec) &&
-                        std::filesystem::exists(f / "bin" / "nvinfer_11.dll", ec))
-                        p = (f / "bin").u8string();
-                    if (e.user.code == 2) {
-                        saved.train_videos = cfg.train_videos = p, save_prefs(), count_videos(p);
-                        continue;
-                    }
-                    if (e.user.code == 1 && !std::filesystem::exists(std::filesystem::u8path(p) / "nvinfer_11.dll", ec)) {
-                        std::string rtx_dir;  // TensorRT for RTX (1.8 or another version this build has)?
-                        for (int m : rtx_minors())
-                            for (auto d : {std::filesystem::u8path(p), std::filesystem::u8path(p) / "bin"})
-                                if (rtx_dir.empty() && std::filesystem::exists(d / rtx_dll_name(m), ec) &&
-                                    std::filesystem::exists(d / rtx_parser_name(m), ec))
-                                    rtx_dir = d.u8string();
-                        if (!rtx_dir.empty() && trt_from != TrtFrom::None) {
+                    if (e.user.code == PickedTrainVideos) set_pref(&Settings::train_videos, p), training.set_videos(p);
+                    else if (e.user.code != PickedTensorRT) open_video(p);
+                    else {
+                        std::string dir;
+                        const FolderKind k = classify_trt_folder(p, dir);
+                        if (k == FolderKind::Full) set_pref(&Settings::trt_folder, dir), reopen("Loading your TensorRT...", true);
+                        else if (k == FolderKind::None) post(ICON_X, "No TensorRT 11 or TensorRT for RTX in that folder", -1, 3);
+                        else if (probe.trt_from != TrtFrom::None)
                             post(ICON_X, "The full TensorRT is loaded and goes first: remove it to use TensorRT for RTX", -1, 4);
-                            continue;
-                        }
-                        if (!rtx_dir.empty()) {
-                            saved.rtx_folder = cfg.rtx_folder = rtx_dir, save_prefs();
-                            reopen("Loading your TensorRT for RTX...", true);
-                            continue;
-                        }
+                        else set_pref(&Settings::rtx_folder, dir), reopen("Loading your TensorRT for RTX...", true);
                     }
-                    if (e.user.code != 1) open_video(p);
-                    else if (!std::filesystem::exists(std::filesystem::u8path(p) / "nvinfer_11.dll", ec))
-                        post(ICON_X, "No TensorRT 11 or TensorRT for RTX in that folder", -1, 3);
-                    else saved.trt_folder = cfg.trt_folder = p, save_prefs(), reopen("Loading your TensorRT...", true);
                 }
                 else if (e.type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED) disp.resized(), dirty = true;
                 else if (e.type == SDL_EVENT_WINDOW_EXPOSED || e.type == SDL_EVENT_WINDOW_DISPLAY_CHANGED) dirty = true;
@@ -940,39 +734,26 @@ int main(int argc, char** argv) {
 
             // Prepare a frame up to one frame early (VSR on). A second one only once the first is due, so it's
             // shown in this same pass: the network's two output buffers then never overwrite the picture on screen.
-            double lead = vsr_on && !paused && media.fps() > 0 ? 1 / media.fps() : 0;
-            bool slot = ahead.empty() || (vsr_on && ahead.size() == 1 && ahead.front().pts <= clock());
+            double lead = ups.on && !paused && media.fps() > 0 ? 1 / media.fps() : 0;
+            bool slot = ahead.empty() || (ups.on && ahead.size() == 1 && ahead.front().pts <= clock());
             AVFrame* f;
             double pts;
             if (slot && (!paused || step) && media.take_due(clock(), lead, step && ahead.empty(), f, pts)) {
                 if (f->width == w && f->height == h) {
-                    Prepared p{f, pts, nullptr, w, h, vsr_on, {}};
+                    Prepared p{f, pts, nullptr, w, h, ups.on, {}};
                     for (auto& e : p.ev) cudaEventCreate(&e);
-                    __half* in = shrink ? full : have_pxf ? vsr.input() : plain;
+                    __half* in = ups.frame();
                     Uint64 u0 = SDL_GetTicksNS();
                     cudaEventRecord(p.ev[0], st);
                     YuvFrame yuv = media.to_gpu(f, st);
                     diag.upload.add((SDL_GetTicksNS() - u0) / 1e6);
                     yuv_to_rgb(yuv, in, st);
-                    if (vsr_on && shrink && !use_rtx) shrink_rgb(full, w, h, vsr.input(), nw, nh, st);
                     cudaEventRecord(p.ev[1], st);
+                    p.out = ups.run(reset, p.w, p.h);
+                    reset = false;
 #ifdef HAVE_RTX_VSR
-                    if (vsr_on && use_rtx && !(p.out = rtx.run(in))) {  // full-size input
-                        use_rtx = rtx_ok = false;  // NVIDIA's upscaler failed: Pixel Flow from here on, if any
-                        chosen = Upscaler::PixelFlow;
-                        have_vsr = vsr_on = have_pxf;
-                        fprintf(stderr, have_pxf ? "VSR: NVIDIA RTX failed, switching to Pixel Flow\n"
-                                                 : "VSR: NVIDIA RTX failed, playing without upscaling\n");
-                        vsr_desc = describe_vsr();
-                        if (shrink) shrink_rgb(full, w, h, vsr.input(), nw, nh, st);
-                    }
-                    if (vsr_on && use_rtx) {
-                        p.w = nw * s, p.h = nh * s;
-                        if (collecting && !paused) col.add(in, p.out, pts);
-                    } else
+                    if (ups.on && ups.rtx && collecting && !paused) col.add(in, p.out, pts);
 #endif
-                    if (vsr_on) p.out = vsr.run(reset), p.w = nw * s, p.h = nh * s, reset = false;
-                    else p.out = in;
                     cudaEventRecord(p.ev[2], st);
                     ahead.push_back(p);
                 } else {
@@ -1006,96 +787,53 @@ int main(int argc, char** argv) {
                 ImGui::NewFrame();
                 bool full = SDL_GetWindowFlags(win) & SDL_WINDOW_FULLSCREEN;
                 if (shown && !named) named = true, post(nullptr, std::filesystem::path(path).filename().string(), -1, 2);
-                UiState us{pos, dur, now(), last_mouse, paused, have_vsr, vsr_on, full, show_info, volume, info, recent,
-                           ui_scale(ImGui::GetIO().DisplaySize.x, ImGui::GetIO().DisplaySize.y, window_screen_h()),
-                           notice, s, use_rtx};
+                UiState us{.pos = pos, .dur = dur, .now = now(), .last_mouse = last_mouse, .paused = paused, .vsr_on = ups.on, .fullscreen = full, .show_info = show_info, .volume = volume, .info = info, .recent = recent, .scale = ui_scale(ImGui::GetIO().DisplaySize.x, ImGui::GetIO().DisplaySize.y, window_screen_h()), .notice = notice, .vsr_factor = s, .vsr_rtx = ups.rtx};
                 us.settings_open = settings_open;
                 us.settings = cfg;
-                us.settings.upscaler = !vsr_on ? Upscaler::Off : use_rtx ? Upscaler::Rtx : Upscaler::PixelFlow;
+                us.settings.upscaler = ups.current();
                 us.settings.cpu_decode = cfg.cpu_decode || !media.nvdec();
                 us.screens = monitors;
                 for (size_t i = 0; i < screen_ids.size(); i++) {
                     if (screen_ids[i] == screen_id) us.screen_index = (int)i;
                     if (screen_ids[i] == SDL_GetDisplayForWindow(win)) us.playing_on = (int)i;
                 }
-#ifdef HAVE_RTX_VSR
-                us.rtx_available = worth_it && (!rtx_tried || rtx_ok);  // not tried yet: offered, opened on first use
-#endif
-                us.vsr_available = have_vsr || us.rtx_available;
-                us.pxf_available = have_pxf;
-                us.pxf_why = !model_there ? "No Pixel Flow model: train your own (vsr.onnx)"
-                             : engine == Engine::None ? "Needs TensorRT for RTX: Download in Settings > Upscaling"
-                                                         : "The model couldn't be loaded (see the log)";
+                us.rtx_available = ups.rtx_available();  // not tried yet: offered, opened on first use
+                us.vsr_available = ups.can_upscale() || us.rtx_available;
+                us.pxf_available = ups.have_pxf;
+                us.pxf_why = ups.pxf_why();
                 us.nvdec_available = media.nvdec() || cfg.cpu_decode;  // CPU chosen: NVDEC wasn't even tried
-                if (!worth_it) us.vsr_unavailable = "the video already fills the screen";
-                else if (!have_pxf && !us.rtx_available)
-                    us.vsr_unavailable = "NVIDIA RTX VSR isn't available here, and " + us.pxf_why;
+                us.vsr_unavailable = ups.why_none();
                 us.build = OPEN_PLAYER_BUILD;
-                us.versions = {engine_line(engine, trt_line(trt_from, trt_ver, trt_why), rtx_ver, rtx_why),
-                               trt_line(trt_from, trt_ver, trt_why), rtx_vsr_line(rtx_tried, rtx_ok), driver_line()};
-                us.trt_addon = trt_from == TrtFrom::AddOn, us.trt_loaded = trt_from != TrtFrom::None;
-                us.own_folder = trt_from == TrtFrom::UserFolder || (engine == Engine::Rtx && !saved.rtx_folder.empty() && !rtx_from_addon());
-                us.rtx_addon = std::filesystem::exists(std::filesystem::u8path(rtx_addon_dir()) / RTX_DLL);
-                if (now() - training_read_at >= 1) {  // training.json, once a second
-                    training_read_at = now();
-                    tr_ckpt = has_checkpoint(), tr_best = has_best();
-                    std::ifstream tf(std::filesystem::u8path(training_file()), std::ios::binary);
-                    std::string text(1 << 20, '\0');
-                    tf.read(text.data(), (std::streamsize)text.size());
-                    text.resize((size_t)tf.gcount());
-                    training_known = parse_training_status(text, training);
-                    // the player's own run, from run.txt (any player that started it, before a restart too)
-                    const bool own = training_known && own_run(training);
-                    RunInfo run;
-                    const bool have_run = read_run(run);
-                    tr_alive = have_run && process_alive(run.pid, training_python());
-                    tr_current = have_run && own && status_current(training, run.started);
-                    if (have_run && !tr_alive) {  // it has ended: how?
-                        if (tr_current && training.state == "finished" && !ex_running) {  // export it: Pixel Flow just works
-                            ex_running = true, ex_done = false;
-                            ex_thread = std::thread([&] { ex_ok = export_and_install(ex_error), ex_done = true; });
-                        } else if (!(tr_current && (training.state == "stopped" || training.state == "failed" ||
-                                                     training.state == "finished")))
-                            training_error = "Training stopped unexpectedly; see " + train_log();
-                        clear_run();
-                    }
-                    if (settings_open && cfg.settings_tab == 1)
-                        ui_redraw = std::max(ui_redraw, 1);  // paused, nothing else redraws: the tab must still update
-                }
-                us.training = training, us.training_known = training_known, us.now_unix = (long long)time(nullptr);
+                us.versions = {probe.engine_line(),
+                               probe.trt_line(), ups.rtx_line(), driver_line()};
+                us.trt_addon = probe.trt_from == TrtFrom::AddOn, us.trt_loaded = probe.trt_from != TrtFrom::None;
+                us.own_folder = probe.trt_from == TrtFrom::UserFolder || (probe.engine == Engine::Rtx && !saved.rtx_folder.empty() && !rtx_from_addon());
+                us.rtx_addon = addon_installed(TRT_RTX_ADDON);
+                us.training = training.view(), us.now_unix = (long long)time(nullptr);
                 if (media.cues_version() != cue_seen)  // new cues while paused must still show
                     cue_seen = media.cues_version(), cue_copy = media.cues(), ui_redraw = std::max(ui_redraw, 1);
                 us.cues = &cue_copy, us.cue_pos = pos, us.video_w = w, us.video_h = h;
                 us.caption_names = cap_names, us.caption_track = cap_track, us.caption_forced = cap_forced;
-                us.train_video_count = video_count, us.training_addon = tr_addon, us.training_error = training_error;
-                us.training_addon_progress = tr_running ? (float)((double)tr_got / training_addon_size()) : -1;
-                us.training_own = training_known && own_run(training), us.training_log = train_log();
-                us.has_checkpoint = tr_ckpt, us.has_best = tr_best, us.exporting = ex_running, us.gpu_ok = gpu_ok;
-                us.training_alive = tr_alive, us.training_current = tr_current;
                 if (upd_checking) us.update_status = "Checking for updates...";
-                else if (upd_running) {
+                else if (upd_job.running()) {
                     us.update_status = "Downloading build " + std::to_string(upd->info.build) + "...";
-                    us.update_progress = upd_total ? (float)((double)upd_got / upd_total) : 0;
+                    us.update_progress = upd_job.fraction();
                 } else if (upd->available)
                     us.update_status = "Update available: build " + std::to_string(upd->info.build),
                     us.update_build = upd->info.build;
                 else if (!installed_copy()) us.update_status = "Updates: only for installed copies";
                 else if (upd->done && !upd->error.empty()) us.update_status = "Last check: " + upd->error;
-                us.trt_status = engine_line(engine, trt_line(trt_from, trt_ver, trt_why), rtx_ver, rtx_why);
-                if (rtx_running) {
-                    us.rtx_progress = (float)((double)rtx_got / RTX_WHEEL_SIZE);
-                    us.trt_status = rtx_got >= RTX_WHEEL_SIZE ? std::string("Checking and unpacking TensorRT for RTX...")
-                                                              : "Downloading TensorRT for RTX from NVIDIA: " +
-                                                                    std::to_string(rtx_got / (1 << 20)) + " of " +
-                                                                    std::to_string(RTX_WHEEL_SIZE >> 20) + " MB";
-                }
-                if (addon_running) {
-                    us.addon_progress = (float)((double)addon_got / TRT_WHEEL_SIZE);
-                    us.trt_status = addon_got >= TRT_WHEEL_SIZE  // then the 2 GB hash and the unpacking
-                                        ? std::string("Checking and unpacking TensorRT...")
-                                        : "Downloading TensorRT from NVIDIA: " + std::to_string(addon_got / (1 << 20)) +
-                                              " of " + std::to_string(TRT_WHEEL_SIZE >> 20) + " MB";
-                }
+                us.trt_status = probe.engine_line();
+                for (auto [job, addon, progress] : {std::tuple{&rtx_job, &TRT_RTX_ADDON, &us.rtx_progress},
+                                                    std::tuple{&addon_job, &TENSORRT_ADDON, &us.addon_progress}})
+                    if (job->running()) {
+                        *progress = job->fraction();
+                        us.trt_status = job->got() >= download_size(*addon)  // then the hash and the unpacking
+                                            ? std::string("Checking and unpacking ") + addon->name + "..."
+                                            : std::string("Downloading ") + addon->name + " from NVIDIA: " +
+                                                  std::to_string(job->got() >> 20) + " of " +
+                                                  std::to_string(download_size(*addon) >> 20) + " MB";
+                    }
                 if (logging) us.log_path = log_file();
                 auto acts = draw_ui(us);
                 if (full && ui_controls_hidden() && !ui_has_keyboard()) ImGui::SetMouseCursor(ImGuiMouseCursor_None);  // the SDL3 backend hides the OS cursor at its next NewFrame
@@ -1115,98 +853,63 @@ int main(int argc, char** argv) {
                     case UiAction::ToggleSettings: toggle_settings(); break;
                     case UiAction::SetUpscaler:  // live; saved only when that upscaler can run here
                         if (set_upscaler((Upscaler)(int)a.value))
-                            saved.upscaler = cfg.upscaler = (Upscaler)(int)a.value, save_prefs();
+                            set_pref(&Settings::upscaler, (Upscaler)(int)a.value);
                         break;
                     case UiAction::SetDecoder:
-                        saved.cpu_decode = cfg.cpu_decode = a.value != 0, save_prefs();
+                        set_pref(&Settings::cpu_decode, a.value != 0);
                         reopen(a.value != 0 ? "Switching to CPU decoding..." : "Switching to GPU decoding...", true);
                         break;
                     case UiAction::SetScreen:
                         if (a.value >= 0 && a.value < monitors.size()) {
-                            saved.screen = cfg.screen = screen_key(monitors, (int)a.value), save_prefs();
+                            set_pref(&Settings::screen, screen_key(monitors, (int)a.value));
                             reopen("Reopening on screen " + std::to_string((int)a.value + 1) + "...", false);
                         }
                         break;
-                    case UiAction::SetStartFullscreen: saved.start_fullscreen = cfg.start_fullscreen = a.value != 0, save_prefs(); break;
+                    case UiAction::SetStartFullscreen: set_pref(&Settings::start_fullscreen, a.value != 0); break;
                     case UiAction::SetRememberVolume:
                         saved.remember_volume = cfg.remember_volume = a.value != 0;
                         if (saved.remember_volume) saved.volume = volume;
                         save_prefs();
                         break;
-                    case UiAction::SetHideAfter: saved.hide_after = cfg.hide_after = (int)a.value, save_prefs(); break;
-                    case UiAction::SetInfoAtStart: saved.info_at_start = cfg.info_at_start = a.value != 0, save_prefs(); break;
+                    case UiAction::SetHideAfter: set_pref(&Settings::hide_after, (int)a.value); break;
+                    case UiAction::SetInfoAtStart: set_pref(&Settings::info_at_start, a.value != 0); break;
                     case UiAction::DownloadTensorRT:
-                        if (addon_running) break;
-                        stop_addon();
-                        addon_running = true, addon_done = false, addon_cancel = false, addon_got = 0;
-                        addon_thread = std::thread([&] {
-                            addon_ok = install_tensorrt_addon([&](uint64_t got, uint64_t) { addon_got = got; },
-                                                              addon_cancel, addon_error);
-                            addon_done = true;
-                        });
+                        addon_job.start([](Job& j) { return install_addon(TENSORRT_ADDON, j.reporter(), j.cancelled(), j.error); });
                         break;
-                    case UiAction::CancelTensorRT: addon_cancel = true; break;
+                    case UiAction::CancelTensorRT: addon_job.cancel(); break;
                     case UiAction::DownloadTrtRtx:
-                        if (rtx_running) break;
-                        stop_rtx();
-                        rtx_running = true, rtx_done = false, rtx_cancel = false, rtx_got = 0;
-                        rtx_thread = std::thread([&] {
-                            rtx_dl_ok = install_trt_rtx_addon([&](uint64_t got, uint64_t) { rtx_got = got; }, rtx_cancel,
-                                                              rtx_dl_error);
-                            rtx_done = true;
-                        });
+                        rtx_job.start([](Job& j) { return install_addon(TRT_RTX_ADDON, j.reporter(), j.cancelled(), j.error); });
                         break;
-                    case UiAction::CancelTrtRtx: rtx_cancel = true; break;
+                    case UiAction::CancelTrtRtx: rtx_job.cancel(); break;
                     case UiAction::RemoveTrtRtx:
                     {
-                        const bool in_use = engine == Engine::Rtx && rtx_from_addon();
-                        remove_trt_rtx_addon(in_use);  // in use: removed when the player reopens
+                        const bool in_use = probe.engine == Engine::Rtx && rtx_from_addon();
+                        remove_addon(TRT_RTX_ADDON, in_use);  // in use: removed when the player reopens
                         if (in_use) reopen("Removing TensorRT for RTX...", true);
                     }
                         break;
                     case UiAction::ChooseTensorRTFolder: show_folder_dialog(); break;
                     case UiAction::ForgetTensorRTFolder:  // back to the add-ons (or their downloads)
-                        saved.trt_folder = cfg.trt_folder = "", saved.rtx_folder = cfg.rtx_folder = "", save_prefs();
+                        set_pref(&Settings::trt_folder, std::string()), set_pref(&Settings::rtx_folder, std::string());
                         reopen("Forgetting your TensorRT folder...", true);
                         break;
-                    case UiAction::SetCheckUpdates: saved.check_updates = cfg.check_updates = a.value != 0, save_prefs(); break;
-                    case UiAction::SetSettingsTab: saved.settings_tab = cfg.settings_tab = (int)a.value, save_prefs(); break;
+                    case UiAction::SetCheckUpdates: set_pref(&Settings::check_updates, a.value != 0); break;
+                    case UiAction::SetSettingsTab: set_pref(&Settings::settings_tab, (int)a.value); break;
                     case UiAction::ToggleCaptions: set_captions_on(!cfg.captions, -1); break;
                     case UiAction::SetCaptionTrack: set_captions_on(a.value >= 0, (int)a.value); break;
                     case UiAction::SetRememberPosition:
-                        saved.remember_position = cfg.remember_position = a.value != 0, save_prefs();
+                        set_pref(&Settings::remember_position, a.value != 0);
                         break;
                     case UiAction::InstallUpdate:
-                        if (upd_running || !upd->available) break;
-                        upd_running = true, upd_done = false, upd_cancel = false, upd_got = 0;
-                        upd_dl = std::thread([&] {
-                            upd_ok = download_update(*upd, [&](uint64_t g, uint64_t t) { upd_got = g, upd_total = t; },
-                                                     upd_cancel, upd_path, upd_error);
-                            upd_done = true;
-                        });
+                        if (upd->available)
+                            upd_job.start([&](Job& j) { return download_update(*upd, j.reporter(), j.cancelled(), upd_path, j.error); });
                         break;
                     case UiAction::ChooseTrainVideos: show_train_folder_dialog(); break;
-                    case UiAction::StartTraining: {
-                        if (tr_running || tr_alive || cfg.train_videos.empty()) break;
-                        tr_mode = has_checkpoint() ? StartMode::Resume : StartMode::New;
-                        if (training_addon_installed() == 1) {
-                            start_own_training(tr_mode);
-                            break;
-                        }
-                        tr_running = true, tr_done = false, tr_cancel = false, tr_got = 0, training_error.clear();
-                        tr_thread = std::thread([&] {
-                            tr_ok = install_training_addon([&](uint64_t got, uint64_t) { tr_got = got; }, tr_cancel,
-                                                           tr_error);
-                            tr_done = true;
-                        });
-                        break;
-                    }
-                    case UiAction::CancelTrainingAddon: tr_cancel = true; break;
+                    case UiAction::StartTraining: training.start(); break;
+                    case UiAction::CancelTrainingAddon: training.cancel_addon(); break;
                     case UiAction::StopTraining: request_stop(); break;
                     case UiAction::UseModel:
-                        if (ex_running) break;
-                        ex_running = true, ex_done = false, training_error.clear();
-                        ex_thread = std::thread([&] { ex_ok = export_and_install(ex_error), ex_done = true; });
+                        training.use_model();
                         break;
                     case UiAction::StartOver: {
                         const SDL_MessageBoxButtonData btns[] = {
@@ -1217,17 +920,18 @@ int main(int argc, char** argv) {
                                                      "using stays). The next Start trains a new one from zero.",
                                                      2, btns, nullptr};
                         int pick = 0;
-                        std::string err;
-                        if (SDL_ShowMessageBox(&box, &pick) && pick == 1 && !start_over(err)) training_error = err;
+                        if (SDL_ShowMessageBox(&box, &pick) && pick == 1) training.start_over();
                         break;
                     }
                     case UiAction::RemoveTrainingAddon:
-                        remove_training_addon(training_alive() || ex_running);
-                        tr_addon = training_addon_installed();
+                        training.remove_addon();
                         break;
                     case UiAction::RemoveTensorRT:
-                        remove_tensorrt_addon(trt_from == TrtFrom::AddOn);  // in use: removed when the player reopens
-                        if (saved.trt_folder.empty()) reopen("Removing TensorRT...", true);
+                    {
+                        const bool in_use = probe.trt_from == TrtFrom::AddOn;
+                        remove_addon(TENSORRT_ADDON, in_use);  // in use: removed when the player reopens
+                        if (in_use) reopen("Removing TensorRT...", true);
+                    }
                         break;
                     }
                 bool vis = paused || settings_open || now() - last_mouse < cfg.hide_after;
@@ -1264,32 +968,22 @@ int main(int argc, char** argv) {
             if (now() - last_report >= 1) {  // info overlay; with --stats also one JSON line
                 last_report = now();
                 int dropped = media.take_dropped();
-                if (serial != keep_serial || keep_from < 0)
-                    keep_serial = serial, keep_from = now(), keep = {}, keep_ms = 0, keep_n = 0;
-                if (now() - keep_from < 5) keep = {}, keep_ms = 0, keep_n = 0;  // catching up after a start or seek
-                else if (vsr_on && !use_rtx && !paused && !keep_gave_up) {
-                    keep.window_s += 1, keep.frames += diag.shown, keep.dropped += dropped;
-                    keep_ms += diag.vsr.sum, keep_n += diag.vsr.n;
-                    keep.since_start = now() - keep_from;
-                    keep.pxf_ms = keep_n ? keep_ms / keep_n : 0;
-                    keep.frame_ms = media.fps() > 0 ? 1000 / media.fps() : 0;
-                    if (should_fall_back(keep)) {
-                        keep_gave_up = true;
-                        fprintf(stderr, "Pixel Flow can't keep up: %d of %d frames dropped, %.1f ms per frame (%.1f ms "
-                                        "available)\n", keep.dropped, keep.frames + keep.dropped, keep.pxf_ms, keep.frame_ms);
-                        // this video only: set_upscaler doesn't save; without RTX VSR it stays on Pixel Flow
-                        const bool to_rtx = set_upscaler(Upscaler::Rtx);
-                        post(ICON_SPARKLES, to_rtx ? "Pixel Flow can't keep up here: using NVIDIA RTX VSR"
-                                                   : "Pixel Flow can't keep up here", -1, 4);
-                    } else if (keep.window_s >= 10)  // judged a full window: the next one starts afresh
-                        keep = {}, keep_ms = 0, keep_n = 0;
+                if (keep_up.report(now(), serial, ups.on && !ups.rtx && !paused, diag.shown, dropped, diag.vsr.sum,
+                                   diag.vsr.n, media.fps())) {
+                    const KeepUp& k = keep_up.window();
+                    fprintf(stderr, "Pixel Flow can't keep up: %d of %d frames dropped, %.1f ms per frame (%.1f ms "
+                                    "available)\n", k.dropped, k.frames + k.dropped, k.pxf_ms, k.frame_ms);
+                    // this video only: set_upscaler doesn't save; without RTX VSR it stays on Pixel Flow
+                    const bool to_rtx = set_upscaler(Upscaler::Rtx);
+                    post(ICON_SPARKLES, to_rtx ? "Pixel Flow can't keep up here: using NVIDIA RTX VSR"
+                                               : "Pixel Flow can't keep up here", -1, 4);
                 }
                 char buf[512];
                 snprintf(buf, sizeof buf,
                          "GPU      %s (%s)\nDecode   %s\nVideo    %dx%d @ %.2f fps\nScreen   %dx%d\n"
                          "VSR      %s%s\nShown    %d fps, %d dropped\nNetwork  %.1f ms per frame\nUI       %.2f ms per pass (max %.2f)",
                          disp.gpu_name(), disp.zero_copy() ? "zero-copy" : "CPU copy", media.decode_desc().c_str(), w, h,
-                         media.fps(), screen_w, screen_h, vsr_desc.c_str(), have_vsr && !vsr_on ? " (switched off)" : "",
+                         media.fps(), screen_w, screen_h, ups.describe().c_str(), ups.can_upscale() && !ups.on ? " (switched off)" : "",
                          diag.shown, dropped, diag.vsr.mean(), diag.ui.mean(), diag.ui.max);
                 if (info != buf) info = buf, dirty |= show_info && paused;
                 if (stats && !info_done && !media.decode_desc().empty()) {
@@ -1297,32 +991,25 @@ int main(int argc, char** argv) {
                            "\"screen\":\"%dx%d\",\"window_on_planned_screen\":%s,\"vsr\":\"%s\",\"tensorrt\":\"%s\"}\n",
                            disp.gpu_name(), disp.zero_copy() ? "zero-copy" : "CPU copy", media.decode_desc().c_str(),
                            w, h, media.fps(), screen_w, screen_h,
-                           SDL_GetDisplayForWindow(win) == screen_id ? "true" : "false", vsr_desc.c_str(),
-                           trt_from == TrtFrom::None ? "none" : trt_ver.c_str());
+                           SDL_GetDisplayForWindow(win) == screen_id ? "true" : "false", ups.describe().c_str(),
+                           probe.trt_from == TrtFrom::None ? "none" : probe.trt_version.c_str());
                     info_done = true;
                 }
                 if (stats) {
                     size_t free_b = 0, total_b = 0;
                     cudaMemGetInfo(&free_b, &total_b);
                     diag.report(pos, media.fps(), dropped, media.audio_buffered(), (total_b - free_b) / 1048576.0,
-                                vsr_on, paused);
+                                ups.on, paused);
                 } else {
                     diag = Diag();
                 }
             }
         }
-        if (cfg.remember_position) save_position();
-        stop_addon();  // a download in progress is cancelled (its partial file is deleted)
-        stop_rtx();
-        stop_training_threads();  // the training run itself keeps going: it's a process of its own
-        if (upd_dl.joinable()) upd_cancel = true, upd_dl.join();
+        finish();
         if (upd_check.joinable()) upd_check.detach();  // owns its shared state; may still be waiting on the network
-        if (volume_unsaved) save_settings(settings_file(), saved);
         drop_ahead();
         for (auto& e : rgba_ev) cudaEventDestroy(e);
         cudaStreamDestroy(ds);
-        cudaFree(plain);
-        cudaFree(full);
         fprintf(stderr, "shown %d frames, stopped at %s\n", frames_shown, clock_text(pos).c_str());
         rc = 0;
     }

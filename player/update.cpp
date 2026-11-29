@@ -1,4 +1,5 @@
 #include "update.h"
+#include "check.h"
 
 #include <algorithm>
 #include <cctype>
@@ -115,17 +116,19 @@ bool due_for_check(int64_t now, int64_t last, bool enabled) {
 
 #include "update_pubkey.h"
 
+// every host the update check and its download may touch, GitHub's redirects to its asset hosts included
+static const std::vector<std::string> GITHUB_HOSTS = {"api.github.com", "github.com",
+                                                      "release-assets.githubusercontent.com", "objects.githubusercontent.com"};
+
 void check_for_update(UpdateCheck& c, int current) {
-    const std::vector<std::string> gh = {"api.github.com", "github.com", "release-assets.githubusercontent.com",
-                                         "objects.githubusercontent.com"};
     std::string rel, json, sig;
-    if (!https_get("https://api.github.com/repos/SpaceJamp/Open-Player/releases/latest", 1 << 20, gh, rel, c.error)) {
+    if (!https_get("https://api.github.com/repos/SpaceJamp/Open-Player/releases/latest", 1 << 20, GITHUB_HOSTS, rel, c.error)) {
         c.done = true;
         return;
     }
     std::string json_url = release_asset_url(rel, "update.json"), sig_url = release_asset_url(rel, "update.json.sig");
     if (json_url.empty() || sig_url.empty()) c.error = "no update information in the latest release";
-    else if (https_get(json_url, 64 * 1024, gh, json, c.error) && https_get(sig_url, 1024, gh, sig, c.error)) {
+    else if (https_get(json_url, 64 * 1024, GITHUB_HOSTS, json, c.error) && https_get(sig_url, 1024, GITHUB_HOSTS, sig, c.error)) {
         while (!sig.empty() && isspace((unsigned char)sig.back())) sig.pop_back();
         UpdateInfo u;
         if (!verify_signature(UPDATE_PUBKEY, json, sig)) c.error = "the update isn't signed by Open Player's key";
@@ -146,9 +149,7 @@ bool download_update(const UpdateCheck& c, const std::function<void(uint64_t, ui
     std::filesystem::remove_all(dir, ec);  // installers from earlier updates
     std::filesystem::create_directories(dir, ec);
     installer_path = (dir / c.info.file).u8string();
-    const std::vector<std::string> gh = {"github.com", "release-assets.githubusercontent.com",
-                                         "objects.githubusercontent.com"};
-    if (!https_download(c.installer_url, installer_path, 500ull << 20, gh, progress, cancel, error)) return false;
+    if (!https_download(c.installer_url, installer_path, 500ull << 20, GITHUB_HOSTS, progress, cancel, error)) return false;
     if (verify_file_sha256(installer_path, c.info.sha256)) return true;
     std::filesystem::remove(std::filesystem::u8path(installer_path), ec);
     return error = "the download doesn't match the signed update", false;
@@ -175,8 +176,7 @@ bool run_installer(const std::string& path, const std::string& sha256) {
 }
 
 bool host_allowed(const std::string& url) {
-    return host_in(url, {"api.github.com", "github.com", "release-assets.githubusercontent.com",
-                         "objects.githubusercontent.com"});
+    return host_in(url, GITHUB_HOSTS);
 }
 
 bool host_in(const std::string& url, const std::vector<std::string>& hosts) {
@@ -376,8 +376,6 @@ bool verify_file_sha256(const std::string&, const std::string&) { return false; 
 
 int update_selftest() {
     int fails = 0;
-#define check(cond) \
-    if (!(cond)) printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond), fails++
 
     // a test key pair made once with OpenSSL (its private half was deleted); nothing to do with the real key
     static const unsigned char TEST_PUB[64] = {
@@ -465,6 +463,5 @@ int update_selftest() {
     check(due_for_check(100000, 0, true) && !due_for_check(100000, 100000 - 3600, true) &&
           due_for_check(100000, 100000 - 86400, true) && !due_for_check(100000, 0, false));
     check(due_for_check(100000, 200000, true));  // a clock set back doesn't block checks forever
-#undef check
     return fails ? 1 : 0;
 }

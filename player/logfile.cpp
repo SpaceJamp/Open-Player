@@ -1,4 +1,6 @@
 #include "logfile.h"
+#include "paths.h"
+#include "check.h"
 
 #include <atomic>
 #include <chrono>
@@ -10,7 +12,6 @@
 #include <mutex>
 #include <thread>
 
-#include "settings.h"
 
 #ifdef _WIN32
 #include <fcntl.h>
@@ -22,10 +23,6 @@
 #endif
 
 static constexpr size_t LOG_CAP = 5u << 20;  // one run's log stops at 5 MB
-
-std::string log_file() {
-    return (std::filesystem::path(settings_file()).parent_path() / "open-player.log").string();
-}
 
 LogWriter::LogWriter(std::function<void(const std::string&)> out, size_t cap, std::function<std::string()> stamp)
     : out_(std::move(out)), stamp_(std::move(stamp)), cap_(cap) {}
@@ -209,8 +206,6 @@ void stop_log() {
 
 int log_selftest() {
     int fails = 0;
-#define check(cond) \
-    if (!(cond)) printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond), fails++
 
     {  // a timestamp at the start of every line, also when a line arrives in pieces
         std::string got;
@@ -262,6 +257,5 @@ int log_selftest() {
         std::filesystem::remove_all(dir);
     }
     check(std::filesystem::path(log_file()).filename() == "open-player.log");
-#undef check
     return fails ? 1 : 0;
 }

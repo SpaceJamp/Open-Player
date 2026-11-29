@@ -1,4 +1,5 @@
 #include "collect.h"
+#include "check.h"
 
 #include <algorithm>
 #include <chrono>
@@ -101,3 +102,16 @@ void Collector::add(const __half* frame, const __half* up, double pts) {
 
 Collector::~Collector() { cudaFree(crop_); }
 #endif
+
+int collect_selftest() {
+    int fails = 0;
+    // the pair files train.py --pairs reads: header back as written
+    std::string pf = (std::filesystem::temp_directory_path() / "open-player-uitest.pair").string();
+    std::vector<uint8_t> lr(2 * 3 * 4 * 4, 7), hr(2 * 3 * 8 * 8, 9);
+    int T = 0, lw = 0, lh = 0, hw = 0, hh = 0;
+    check(write_pair_file(pf, 2, 4, 4, 8, 8, lr.data(), hr.data()) && read_pair_header(pf, T, lw, lh, hw, hh) &&
+          T == 2 && lw == 4 && lh == 4 && hw == 8 && hh == 8);
+    check(std::filesystem::file_size(pf) == 8 + 5 * 4 + lr.size() + hr.size());
+    std::filesystem::remove(pf);
+    return fails ? 1 : 0;
+}

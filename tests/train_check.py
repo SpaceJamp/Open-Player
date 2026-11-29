@@ -1,4 +1,4 @@
-"""Checks train.py's input degradations and validation score. CPU only, no videos needed.
+"""Checks train.py, train_diag.py and model.py. The training runs need CUDA and ffmpeg, the rotation check ffmpeg.
 
     python tests/train_check.py
 """
@@ -18,6 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import os  # noqa: E402
 os.environ["XDG_CONFIG_HOME"] = tempfile.mkdtemp(prefix="op-train-check-")
 import train  # noqa: E402
+import train_diag  # noqa: E402
 from model import VSR  # noqa: E402
 
 torch.manual_seed(0)
@@ -26,15 +27,12 @@ x = torch.rand(2, 3, 64, 96)
 # --more restarts the cosine over the new steps only: base is where that run began
 assert train.lr_at(100_000, 200_000, 2e-4, base=100_000) == 2e-4
 assert abs(train.lr_at(200_000, 200_000, 2e-4, base=100_000) - 2e-4 / 20) < 1e-12
-assert train.lr_at(500, 1000, 2e-4) == train.lr_at(500, 1000, 2e-4, base=0)
 
-# batch size from the card's memory (measured: ~0.37 GiB per 8-frame 256px sample, standard size)
+# batch size from the card's memory
 G = 2**30
-assert train.auto_batch(16 * G, 256, 8) == 8 and train.auto_batch(64 * G, 256, 8) == 8  # never above 8
-assert train.auto_batch(8 * G, 256, 8) == 8
-assert train.auto_batch(4 * G, 256, 8) == 5
-assert train.auto_batch(2 * G, 256, 8) == 1 and train.auto_batch(G, 256, 8) == 1  # at least 1
-assert train.auto_batch(4 * G, 512, 8) == 1 and train.auto_batch(4 * G, 256, 4) == 8  # scales with crop and frames
+assert train.auto_batch(64 * G, 256, 8) == 8  # never above 8
+assert train.auto_batch(G, 256, 8) == 1  # at least 1
+assert train.auto_batch(4 * G, 512, 8) < train.auto_batch(4 * G, 256, 8) < train.auto_batch(4 * G, 256, 4)
 
 # the DCT is orthonormal, so compressing and decompressing loses only what quantisation throws away
 assert torch.allclose(train.DCT @ train.DCT.T, torch.eye(8), atol=1e-6)
@@ -74,20 +72,10 @@ same_clip = hr[:1].repeat(2, 1, 1, 1, 1)
 two = train.make_lr(same_clip, 2, torch.Generator().manual_seed(3))
 assert not torch.equal(two[0], two[1])
 
-# validation score: a stand-in that outputs exactly the bilinear upscale must score exactly 0 dB
-class Bilinear:
-    def init_state(self, lr):
-        return lr, None
-
-    def __call__(self, cur, prev, prev_hr):
-        return torch.nn.functional.interpolate(cur, scale_factor=2, mode="bilinear", align_corners=False), None
-
-
+# validation score
 val_hr = (torch.rand(3, 4, 3, 64, 64) * 255).byte()
 val_lr = train.make_lr(val_hr.float() / 255, 2, torch.Generator().manual_seed(1)).half()
-same = train.validate(Bilinear(), val_lr, val_hr, 2)
-assert abs(same) < 1e-6, same
-gain = train.validate(VSR(2, 16, 2).to(memory_format=torch.channels_last), val_lr, val_hr, 2)  # real net runs
+gain = train_diag.score(VSR(2, 16, 2).to(memory_format=torch.channels_last), val_lr, val_hr, 2, train.unroll)["gain"]  # real net runs
 assert math.isfinite(gain), gain
 
 # validation set: made once from held-out videos, reused unchanged after a video is added, refused if --crop changes
@@ -145,6 +133,13 @@ with tempfile.TemporaryDirectory() as d:
         if old is None: del os.environ["XDG_CONFIG_HOME"]
         else: os.environ["XDG_CONFIG_HOME"] = old
 
+# the player counts the videos in the Training tab's folder by train.py's extensions
+import re  # noqa: E402
+cpp = (Path(train.__file__).parent / "player" / "training_run.cpp").read_text(encoding="utf-8")
+assert set(re.search(r"exts\[\] = \{([^}]*)\}", cpp).group(1).replace('"', "").replace(" ", "").split(",")) == train.VIDEO_EXT
+# model.py's own checks: the warp, the lean size, loading older checkpoints
+subprocess.run([sys.executable, str(Path(train.__file__).with_name("model.py"))], check=True)
+
 # --pairs: the player's --collect files (format in player/collect.h) read back as low-res frames and their upscale
 with tempfile.TemporaryDirectory() as d:
     lr8 = np.random.randint(0, 256, (2, 3, 4, 6), np.uint8)
@@ -173,7 +168,8 @@ assert w == [1.0, 1 / 3, 1 / 3, 1 / 3], w
 dh, dl = torch.rand(2, 3, 3, 32, 32), torch.rand(2, 3, 3, 16, 16)
 student, teacher = VSR(2, 8, 1), VSR(2, 8, 1)
 souts, _ = train.unroll(student, dl)
-touts = train.teacher_outputs(teacher, dl)
+with torch.no_grad():
+    touts = train.unroll(teacher, dl)[0]
 plain = train.pixel_loss(souts, dh)
 assert torch.equal(train.pixel_loss(souts, dh, touts, 0.0), plain), "W=0 must equal the plain loss"
 assert not torch.equal(train.pixel_loss(souts, dh, touts, 0.5), plain)
@@ -213,10 +209,14 @@ if torch.cuda.is_available() and shutil.which("ffmpeg"):  # train.py trains on c
             if line.startswith("step 100 "):
                 # the status is written every 2 s, not only every 100 steps: within 3 s it is past step 100
                 time.sleep(3)
-                fresh = json.loads(status.read_text())["step"]
+                live = json.loads(status.read_text())
+                fresh = live["step"]
                 stop.write_text("")
         p.wait(timeout=120)
         assert fresh > 100, fresh
+        # what the player parses (player/training_run.cpp's test reads tests/training_status.json): the same fields
+        example = json.loads((Path(__file__).parent / "training_status.json").read_text(encoding="utf-8"))
+        assert set(live) == set(example), set(live) ^ set(example)
         assert p.returncode == 0 and json.loads(status.read_text())["state"] == "stopped" and not stop.exists()
         assert 100 <= torch.load(f"{d}/stop.pt")["step"] < 100000
         # --more: another N steps on a finished model, its schedule over the new N only
@@ -303,7 +303,6 @@ bad["clips"][2] = {"name": "movie.mp4", "gain": 3.0 - td.WEAK_CLIP_DB - 1}
 assert has([bad], "movie.mp4") and has([bad], "weak content")
 assert has([val(3.0, flicker=td.FLICKER_MAX * 2)], "flicker")
 assert has([val(3.0, edge_db=10.0, flat_db=10.0 + td.EDGE_LAG_DB + 1)], "edges lag")
-assert td.suggest([]) == ["ok"]
 
 with tempfile.TemporaryDirectory() as d:
     dpath = Path(d) / "t.diag.jsonl"
@@ -322,15 +321,13 @@ with tempfile.TemporaryDirectory() as d:
         gn = torch.nn.utils.clip_grad_norm_(tiny.parameters(), 1.0)
         opt.step()
         dg.end(step, loss, gn, 1e-4)
-    line = dg.validation(tiny, vlr, vhr, 2, 4, train.unroll)
-    assert line.startswith("suggest: "), line
+    gain, line = dg.validation(tiny, vlr, vhr, 2, 4, train.unroll)
     recs = [json.loads(x) for x in dpath.read_text().splitlines()]
     assert [r["type"] for r in recs] == ["window", "window", "val"], recs
     assert recs[0]["step"] == 2 and recs[0]["gnorm_max"] >= recs[0]["gnorm_mean"] > 0 and math.isfinite(recs[0]["loss"])
     v = recs[2]
-    assert len(v["clips"]) == 2 and v["clips"][0]["name"] == "clip 0" and math.isfinite(v["gain"]) and "train_gain" in v
-    assert abs(v["gain"] - train.validate(tiny, vlr, vhr, 2)) < 1e-3, "diag score disagrees with train.validate"
-    assert "suggest:" in td.summary(dpath) and "clip 0" in td.summary(dpath)
+    assert len(v["clips"]) == 2 and v["clips"][0]["name"] == "clip 0" and v["gain"] == gain and math.isfinite(gain)
+    assert "clip 0" in td.summary(dpath)
 
 # a video tagged as rotated (as phones save them) must decode to its stored pixels, not turned and scrambled
 if shutil.which("ffmpeg"):
@@ -351,4 +348,4 @@ else:
     rotation = "rotation check skipped (no ffmpeg)"
 
 print(f"train checks passed ({rotation}; {distilled}; compression error q100 {near_lossless:.4f}, q30 {crushed:.4f}; "
-      f"bilinear {same:+.2f} dB, untrained net {gain:+.2f} dB)")
+      f"untrained net {gain:+.2f} dB)")

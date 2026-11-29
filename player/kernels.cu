@@ -46,7 +46,7 @@ __global__ void k_reset(const __half* cur, __half* prev, __half* prev_hr, int w,
     for (int c = 0; c < 3; c++) {  // prev_hr = bilinear upscale of cur, as torch F.interpolate(align_corners=False)
         const __half* p = cur + c * w * h;
         prev_hr[c * W * H + y * W + x] = __float2half(bilinear(p, w, h, (x + 0.5f) / scale - 0.5f, (y + 0.5f) / scale - 0.5f));
-        if (x < w && y < h) prev[c * w * h + y * w + x] = p[y * w + x];  // prev = cur
+        if (x < w && y < h) prev[c * w * h + y * w + x] = p[y * w + x];
     }
 }
 

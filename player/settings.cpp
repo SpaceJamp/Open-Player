@@ -1,4 +1,6 @@
 #include "settings.h"
+#include "paths.h"
+#include "check.h"
 
 #include <algorithm>
 #include <cctype>
@@ -10,7 +12,6 @@
 #include <random>
 #include <sstream>
 
-#include "ui.h"
 
 static std::string trim(const std::string& s) {
     size_t a = s.find_first_not_of(" \t\r"), b = s.find_last_not_of(" \t\r");
@@ -44,7 +45,7 @@ Settings settings_parse(const std::string& text) {
         else if (k == "check_updates") flag(s.check_updates);
         else if (k == "remember_position") flag(s.remember_position);
         else if (k == "settings_tab") {
-            if (v == "0" || v == "1" || v == "2") s.settings_tab = v[0] - '0';
+            if (v.size() == 1 && v[0] >= '0' && v[0] < '0' + SETTINGS_TABS) s.settings_tab = v[0] - '0';
         }
         else if (k == "last_update_check") {
             char* end = nullptr;
@@ -56,7 +57,8 @@ Settings settings_parse(const std::string& text) {
             float f = strtof(v.c_str(), &end);
             if (!v.empty() && *end == 0 && f >= 0 && f <= 2) s.volume = f;
         } else if (k == "hide_after") {
-            if (v == "1" || v == "2" || v == "3" || v == "5") s.hide_after = v[0] - '0';
+            for (int choice : HIDE_AFTER_CHOICES)
+                if (v == std::to_string(choice)) s.hide_after = choice;
         }
     }
     return s;
@@ -107,10 +109,6 @@ bool save_settings(const std::string& file, const Settings& s) {
     std::filesystem::rename(tmp, file, moved);
     if (moved) std::filesystem::remove(tmp, ec);  // its own error code: this one must not clear the rename's
     return !moved;
-}
-
-std::string settings_file() {
-    return (std::filesystem::path(recent_file()).parent_path() / "settings.txt").string();
 }
 
 static std::string name_size(const ScreenInfo& s) { return s.name + " " + std::to_string(s.w) + "x" + std::to_string(s.h); }
@@ -169,101 +167,7 @@ double resume_point(const Positions& p, const std::string& path, double dur) {
     return -1;
 }
 
-std::string positions_file() {
-    return (std::filesystem::path(recent_file()).parent_path() / "positions.txt").string();
-}
-
 // training.json: one flat object of strings, numbers and null (nested values are skipped); strict, small
-bool parse_training_status(const std::string& j, TrainingStatus& out) {
-    if (j.size() > (1 << 20)) return false;
-    size_t i = 0;
-    auto ws = [&] { while (i < j.size() && isspace((unsigned char)j[i])) i++; };
-    auto str = [&](std::string& s) {
-        if (i >= j.size() || j[i] != '"') return false;
-        for (i++; i < j.size() && j[i] != '"'; i++) {
-            if (j[i] != '\\') { s += j[i]; continue; }
-            if (++i >= j.size()) return false;
-            char c = j[i];
-            s += c == 'n' ? '\n' : c == 't' ? '\t' : c == 'r' ? '\r' : c;  // \" \\ \/ as themselves; no \u (UTF-8)
-        }
-        return i++ < j.size();
-    };
-    auto skip = [&] {  // a nested array or object, strings included
-        int depth = 0;
-        do {
-            if (i >= j.size()) return false;
-            if (j[i] == '"') {
-                std::string dummy;
-                if (!str(dummy)) return false;
-                continue;
-            }
-            depth += j[i] == '[' || j[i] == '{';
-            depth -= j[i] == ']' || j[i] == '}';
-            i++;
-        } while (depth > 0);
-        return true;
-    };
-    TrainingStatus t;
-    ws();
-    if (i >= j.size() || j[i++] != '{') return false;
-    for (bool first = true;; first = false) {
-        ws();
-        if (i < j.size() && j[i] == '}' && first) { i++; break; }
-        std::string k;
-        if (!str(k)) return false;
-        ws();
-        if (i >= j.size() || j[i++] != ':') return false;
-        ws();
-        if (i >= j.size()) return false;
-        if (j[i] == '"') {
-            std::string v;
-            if (!str(v)) return false;
-            if (v.size() > 512) {  // shown as wrapped text every frame: keep it short, cut between characters
-                v.resize(512);
-                while (!v.empty() && ((unsigned char)v.back() & 0xC0) == 0x80) v.pop_back();
-                if (!v.empty() && ((unsigned char)v.back() & 0x80)) v.pop_back();  // the cut character's first byte
-            }
-            if (k == "state") t.state = v;
-            else if (k == "suggest") t.suggest = v;
-            else if (k == "out") t.out = v;
-            else if (k == "reason") t.reason = v;
-        } else if (j[i] == '[' || j[i] == '{') {
-            if (!skip()) return false;
-        } else if (!j.compare(i, 4, "null")) {
-            i += 4;
-        } else if (!j.compare(i, 4, "true") || !j.compare(i, 5, "false")) {
-            i += j[i] == 't' ? 4 : 5;
-        } else {
-            char* end = nullptr;
-            double v = strtod(j.c_str() + i, &end);
-            if (end == j.c_str() + i || !std::isfinite(v)) return false;
-            i = end - j.c_str();
-            const double whole = std::clamp(v, -1e15, 1e15);  // a hand-edited 1e300 must not overflow the cast
-            if (k == "step") t.step = (long long)whole;
-            else if (k == "steps") t.steps = (long long)whole;
-            else if (k == "updated") t.updated = (long long)whole;
-            else if (k == "batch") t.batch = (long long)whole;
-            else if (k == "loss") t.loss = v;
-            else if (k == "val_db") t.val_db = v, t.has_val = true;
-            else if (k == "best_db") t.best_db = v;
-            else if (k == "s_per_step") t.s_per_step = v;
-            else if (k == "eta_s") t.eta_s = std::clamp(v, 0.0, 1e9);  // the tab casts it to whole minutes
-        }
-        ws();
-        if (i < j.size() && j[i] == ',') { i++; continue; }
-        if (i < j.size() && j[i] == '}') { i++; break; }
-        return false;
-    }
-    if (t.state.empty()) return false;
-    out = t;
-    return true;
-}
-
-bool training_stale(const TrainingStatus& t, long long now) { return t.state == "training" && now - t.updated > 300; }
-
-std::string training_file() {
-    return (std::filesystem::path(recent_file()).parent_path() / "training.json").string();
-}
 
 std::string screen_key(const std::vector<ScreenInfo>& screens, int i) {
     std::string k = name_size(screens[i]);
@@ -287,41 +191,20 @@ int match_screen(const std::vector<ScreenInfo>& screens, const std::string& key)
     return 0;
 }
 
-std::vector<std::string> reopen_args(const std::vector<std::string>& argv, const std::string& video, double start,
-                                     bool paused) {
-    std::vector<std::string> kept;
-    for (size_t i = 0; i < argv.size(); i++) {
-        if (i && argv[i] == "--screen" && i + 1 < argv.size()) i++;  // and its value
-        else if (!i || (argv[i] != "--no-rtx" && argv[i] != "--no-vsr" && argv[i] != "--cpu-decode"))
-            kept.push_back(argv[i]);
-    }
-    std::vector<std::string> args = restart_args(kept, video);  // also drops an earlier --start/--paused
-    char t[32];
-    snprintf(t, sizeof t, "%.3f", start);  // ms: %g would round to whole seconds after 2.8 h
-    args.insert(args.end(), {"--start", t});
-    if (paused) args.push_back("--paused");
-    return args;
-}
-
-std::vector<std::string> live_flags(bool fullscreen, bool vsr_off, bool pixel_flow, int screen) {
-    std::vector<std::string> f;
-    if (fullscreen) f.push_back("--fullscreen");
-    if (vsr_off) f.push_back("--no-vsr");
-    else if (pixel_flow) f.push_back("--no-rtx");
-    if (screen > 0) f.insert(f.end(), {"--screen", std::to_string(screen)});
-    return f;
-}
-
 double start_position(double start, double dur) {
     return dur > 0 ? std::clamp(start, 0.0, std::max(0.0, dur - 1)) : std::max(0.0, start);
 }
 
 int settings_selftest() {
     int fails = 0;
-#define check(cond) \
-    if (!(cond)) printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond), fails++
 
     Settings d = settings_parse("");
+    {
+        Settings t;
+        t.trt_folder = "C:/Users/Zo\xc3\xab/op-zo\xc3\xab/TensorRT-11.7";
+        check(settings_parse(settings_format(t)).trt_folder == t.trt_folder);
+        check(settings_parse("trt_folder=a\nb\n").trt_folder == "a");
+    }
     check(d.upscaler == Upscaler::Rtx && d.hide_after == 2 && d.remember_volume && !d.cpu_decode && d.volume == 1);
     // a hand-edited file: CRLF, spaces around '=', out-of-range values, unknown keys and junk are ignored
     Settings s = settings_parse("upscaler=pixelflow\r\ndecoder = cpu\nhide_after=999\nvolume=7\nbogus=1\n\x01\x02\n"
@@ -355,8 +238,6 @@ int settings_selftest() {
         check(load_settings((dir / "big.txt").string()).upscaler == Upscaler::Rtx);
         std::filesystem::remove_all(dir);
     }
-    check(std::filesystem::path(settings_file()).filename() == "settings.txt" &&
-          std::filesystem::path(settings_file()).parent_path() == std::filesystem::path(recent_file()).parent_path());
 
     std::vector<ScreenInfo> mon = {{"PG27UCDM", 3840, 2160, 240, true}, {"LG ULTRAGEAR", 2560, 1440, 60, false},
                                    {"LG ULTRAGEAR", 1920, 1080, 60, false}};
@@ -370,18 +251,6 @@ int settings_selftest() {
     std::vector<ScreenInfo> mon2 = {{"A", 1, 1, 60, false}, {"B", 2, 2, 60, true}};
     check(match_screen(mon2, "Gone 1x1") == 1);  // the primary, wherever it is in the list
 
-    check(reopen_args({"open-player", "--screen", "2", "--no-rtx", "a.mkv", "--start", "3", "--paused"},
-                      "/x/My Movie (2012) \xc3\xa9.mkv", 61.5, false) ==
-          (std::vector<std::string>{"open-player", "/x/My Movie (2012) \xc3\xa9.mkv", "--start", "61.500"}));
-    check(reopen_args({"open-player", "--fullscreen", "a.mkv"}, "a.mkv", 0, true) ==
-          (std::vector<std::string>{"open-player", "--fullscreen", "a.mkv", "--start", "0.000", "--paused"}));
-    check(reopen_args({"open-player", "--model", "m.onnx", "--cpu-decode", "--no-vsr", "a.mkv"}, "a.mkv", 1, false) ==
-          (std::vector<std::string>{"open-player", "--model", "m.onnx", "a.mkv", "--start", "1.000"}));
-
-    // what a reopen keeps of this run without saving it: fullscreen, VSR off or Pixel Flow, the monitor (0: none)
-    check(live_flags(true, false, true, 2) == (std::vector<std::string>{"--fullscreen", "--no-rtx", "--screen", "2"}));
-    check(live_flags(false, true, true, 0) == (std::vector<std::string>{"--no-vsr"}));  // off wins over the upscaler
-    check(live_flags(false, false, false, 0).empty());
 
     check(start_position(5, .5) == 0 && start_position(5, 0) == 5);  // a clip of 1 s or less starts at 0
     check(settings_parse("\xEF\xBB\xBFupscaler=off\n").upscaler == Upscaler::Off);  // Notepad's UTF-8 BOM
@@ -412,41 +281,6 @@ int settings_selftest() {
         std::filesystem::remove_all(dir);
         check(std::filesystem::path(positions_file()).filename() == "positions.txt");
     }
-    {  // training.json as train.py writes it
-        TrainingStatus t;
-        check(parse_training_status(
-                  "{\"state\": \"training\", \"steps\": 100000, \"out\": \"D:\\\\Tr\xc3\xa4ning\\\\vsr.pt\", \"step\": 42000, "
-                  "\"loss\": 0.0312, \"s_per_step\": 0.13, \"eta_s\": 7540.0, \"val_db\": 1.84, \"best_db\": 1.91, "
-                  "\"suggest\": \"plateau: try --fft-loss 0.1\", \"updated\": 1795300000, \"extra\": [1, 2]}",
-                  t) &&
-              t.state == "training" && t.step == 42000 && t.steps == 100000 && t.loss == 0.0312 && t.has_val &&
-              t.best_db == 1.91 && t.out == "D:\\Tr\xc3\xa4ning\\vsr.pt" && t.suggest.find("fft") != std::string::npos);
-        TrainingStatus n;
-        check(parse_training_status("{\"state\": \"finished\", \"step\": 5, \"steps\": 5, \"val_db\": null}", n) &&
-              !n.has_val);
-        check(!parse_training_status("", n) && !parse_training_status("{\"state\": \"trai", n) &&
-              !parse_training_status("junk", n) && !parse_training_status("{\"step\": 5}", n));  // no state
-        check(!training_stale(t, 1795300000 + 100) && training_stale(t, 1795300000 + 400) &&
-              !training_stale(t, 1795300000 - 3600));  // updated "in the future" (clock set back): running
-        TrainingStatus h;  // hand-edited numbers far out of range: clamped, never cast out of range
-        check(parse_training_status("{\"state\": \"training\", \"step\": 1e300, \"steps\": -1e300, \"updated\": 1e30, "
-                                    "\"eta_s\": 1e300, \"loss\": -1e300}",
-                                    h) &&
-              h.step > 0 && h.steps <= 0 && h.updated > 0 && h.eta_s <= 1e9 && h.loss < 0);
-        TrainingStatus l;  // a huge string is cut, not shown whole
-        check(parse_training_status("{\"state\": \"training\", \"suggest\": \"" + std::string(5000, 'x') + "\"}", l) &&
-              l.suggest.size() <= 512);
-        std::string umlauts;
-        for (int i = 0; i < 1001; i++) umlauts += "\xc3\xa4";  // starts the cut at the 2nd byte of an "ä"
-        check(parse_training_status("{\"state\": \"x" + umlauts + "\"}", l) && l.state.size() % 2 == 1);
-        n.state = "finished";
-        check(!training_stale(n, 1795300000 + 400000));
-        check(std::filesystem::path(training_file()).filename() == "training.json");
-        TrainingStatus f;  // a failed run: its reason and the batch it got to
-        check(parse_training_status("{\"state\": \"failed\", \"reason\": \"no usable videos under D:\\\\x\", "
-                                    "\"batch\": 4}", f) &&
-              f.state == "failed" && f.reason == "no usable videos under D:\\x" && f.batch == 4);
-    }
     {  // the Training tab's videos folder
         Settings v;
         v.train_videos = "D:/Zo\xc3\xab vids";
@@ -462,6 +296,5 @@ int settings_selftest() {
     }
     check(start_position(-3, 100) == 0 && start_position(500, 100) == 99 && start_position(42, 100) == 42 &&
           start_position(42, 0) == 42);
-#undef check
     return fails ? 1 : 0;
 }

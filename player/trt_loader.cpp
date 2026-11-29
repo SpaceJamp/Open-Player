@@ -1,4 +1,6 @@
 #include "trt_loader.h"
+#include "paths.h"
+#include "check.h"
 #include "rtx_backend.h"
 
 #include <cuda.h>
@@ -6,10 +8,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
 #include <vector>
 
-#include "settings.h"
-#include "ui.h"
 
 #ifdef _WIN32
 #include <windows.h>
@@ -22,60 +23,30 @@
 #endif
 
 namespace fs = std::filesystem;
+static constexpr const char* TRT_DLL = "nvinfer_11.dll";
 
-static fs::path exe_dir() {
-#ifdef _WIN32
-    wchar_t p[MAX_PATH * 4];
-    DWORD n = GetModuleFileNameW(nullptr, p, (DWORD)std::size(p));
-    return fs::path(std::wstring(p, n)).parent_path();
-#else
-    std::error_code ec;
-    return fs::read_symlink("/proc/self/exe", ec).parent_path();
-#endif
+std::string EngineProbe::trt_desc() const {
+    if (trt_from == TrtFrom::None)
+        return (trt_why.empty() ? std::string("not installed") : trt_why) + " (Pixel Flow needs the TensorRT add-on)";
+    const char* where = trt_from == TrtFrom::AddOn ? "add-on" : trt_from == TrtFrom::UserFolder ? "your folder"
+                                                                                               : "next to the program";
+    return trt_version + " (" + where + ")";
 }
 
-std::vector<std::string> tensorrt_candidates(const std::string& user_folder, const std::string& addon,
-                                             const std::string& exe) {
-    std::vector<std::string> out;
-    for (const auto& d : {user_folder, addon, exe})
-        if (!d.empty()) out.push_back(d);
-    return out;
+std::string EngineProbe::engine_line() const {
+    if (engine == Engine::Full) return "Pixel Flow engine: TensorRT " + trt_desc();
+    if (engine == Engine::Rtx) return "Pixel Flow engine: TensorRT for RTX " + rtx_version;
+    return "Pixel Flow engine: none (download TensorRT for RTX in Settings > Upscaling)";
 }
 
-std::string user_data_dir() {
-    const char* xdg = getenv("XDG_DATA_HOME");  // also on Windows: the tests point it at a temp folder
-#ifdef _WIN32
-    if (xdg && *xdg) return (fs::u8path(xdg) / "Open Player").u8string();
-    // the real Local AppData folder from Windows, never a relative "." (that could be a video's folder)
-    PWSTR local = nullptr;
-    fs::path base = SUCCEEDED(SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &local)) ? fs::path(local)
-                                                                                                : fs::temp_directory_path();
-    CoTaskMemFree(local);
-    return (base / "Open Player").u8string();
-#else
-    const char* home = getenv("HOME");
-    return ((xdg && *xdg ? fs::path(xdg) : fs::path(home ? home : ".") / ".local" / "share") / "open-player").string();
-#endif
-}
-
-std::string addon_dir() { return (fs::u8path(user_data_dir()) / "tensorrt").u8string(); }
-std::string rtx_addon_dir() { return (fs::u8path(user_data_dir()) / "tensorrt-rtx").u8string(); }
-std::string training_addon_dir() { return (fs::u8path(user_data_dir()) / "training").u8string(); }
-std::string training_work_dir() { return (fs::u8path(user_data_dir()) / "training-work").u8string(); }
-std::string program_dir() { return exe_dir().u8string(); }
-
-bool installed_copy() {
-    std::error_code ec;
-    return fs::exists(exe_dir() / "installed.txt", ec);
-}
-
-std::string trt_line(TrtFrom from, const std::string& version, const std::string& why_not) {
-    if (from == TrtFrom::None)
-        return "TensorRT: " + (why_not.empty() ? std::string("not installed") : why_not) +
-               " (Pixel Flow needs the TensorRT add-on)";
-    const char* where = from == TrtFrom::AddOn ? "add-on" : from == TrtFrom::UserFolder ? "your folder"
-                                                                                         : "next to the program";
-    return "TensorRT: " + version + " (" + where + ")";
+EngineProbe probe_engine(const std::string& trt_folder, const std::string& rtx_folder, const std::string& force) {
+    EngineProbe p;
+    const bool force_rtx = force == "rtx", force_full = force == "full";
+    if (!force_rtx) p.trt_from = load_tensorrt(trt_folder, p.trt_version, p.trt_why);
+    const bool rtx_ok = p.trt_from == TrtFrom::None && !force_full &&
+                        load_trt_rtx(rtx_folder, p.rtx_version, p.rtx_minor, p.rtx_why);
+    p.engine = choose_engine(p.trt_from != TrtFrom::None, rtx_ok);
+    return p;
 }
 
 static std::string dotted(int v) {  // major*10000 + minor*100 + patch
@@ -85,19 +56,19 @@ static std::string dotted(int v) {  // major*10000 + minor*100 + patch
 TrtFrom load_tensorrt(const std::string& user_folder, std::string& version, std::string& why_not) {
 #ifdef _WIN32
     const TrtFrom kinds[] = {TrtFrom::UserFolder, TrtFrom::AddOn, TrtFrom::NextToExe};
-    const std::string dirs[] = {user_folder, addon_dir(), exe_dir().u8string()};
+    const std::string dirs[] = {user_folder, addon_dir(), program_dir()};
     why_not = "not installed";
     for (int i = 0; i < 3; i++) {
         if (dirs[i].empty()) continue;
         fs::path d = fs::u8path(dirs[i]);
         std::error_code ec;
-        if (!fs::exists(d / "nvinfer_11.dll", ec)) {
+        if (!fs::exists(d / TRT_DLL, ec)) {
             if (i == 0) why_not = "not found in " + dirs[i];
             continue;
         }
         // nvinfer loads its builder DLLs by name: from this folder, not the current one or PATH
         SetDllDirectoryW(d.wstring().c_str());
-        HMODULE inf = LoadLibraryExW((d / "nvinfer_11.dll").wstring().c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
+        HMODULE inf = LoadLibraryExW((d / TRT_DLL).wstring().c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
         HMODULE onnx = inf ? LoadLibraryExW((d / "nvonnxparser_11.dll").wstring().c_str(), nullptr,
                                             LOAD_WITH_ALTERED_SEARCH_PATH)
                            : nullptr;
@@ -132,7 +103,7 @@ std::string rtx_vsr_line(bool tried, bool available) {
     wchar_t path[MAX_PATH * 4];
     HMODULE m = GetModuleHandleW(L"nvngx_vsr.dll");
     DWORD n = m ? GetModuleFileNameW(m, path, (DWORD)std::size(path)) : 0;
-    std::wstring file = n ? std::wstring(path, n) : (exe_dir() / "nvngx_vsr.dll").wstring();
+    std::wstring file = n ? std::wstring(path, n) : (fs::u8path(program_dir()) / "nvngx_vsr.dll").wstring();
     std::string ver = "unknown version";
     DWORD dummy = 0, size = GetFileVersionInfoSizeW(file.c_str(), &dummy);
     std::vector<char> buf(size);
@@ -160,14 +131,9 @@ std::string rtx_dll_name(int minor) { return "tensorrt_rtx_1_" + std::to_string(
 std::string rtx_parser_name(int minor) { return "tensorrt_onnxparser_rtx_1_" + std::to_string(minor) + ".dll"; }
 
 const std::vector<int>& rtx_minors() {
-    static const std::vector<int> v = {
-#ifdef HAVE_TRT_RTX_1_8
-        8,
-#endif
-#ifdef HAVE_TRT_RTX_1_7
-        7,
-#endif
-    };
+#define TRT_RTX_ITEM(m) m,
+    static const std::vector<int> v = {TRT_RTX_EACH(TRT_RTX_ITEM)};
+#undef TRT_RTX_ITEM
     return v;
 }
 
@@ -194,7 +160,7 @@ bool load_trt_rtx(const std::string& user_folder, std::string& version, int& min
     why_not = rtx_minors().empty() ? "this build has no TensorRT for RTX" : "not installed";
 #ifdef _WIN32
     for (int m : rtx_minors())  // newest first: a 1.8 you chose wins over the 1.7 add-on
-        for (const std::string& dir : {user_folder, rtx_addon_dir(), exe_dir().u8string()}) {
+        for (const std::string& dir : {user_folder, rtx_addon_dir(), program_dir()}) {
             if (dir.empty()) continue;
             const fs::path d = fs::u8path(dir);
             std::error_code ec;
@@ -245,40 +211,37 @@ std::string engine_cache_name(const std::string& onnx, int w, int h, Engine e, i
 #endif
 }
 
-std::string engine_line(Engine e, const std::string& full_line, const std::string& rtx_version, const std::string& rtx_why) {
-    (void)rtx_why;
-    if (e == Engine::Full) return "Pixel Flow engine: TensorRT " + full_line.substr(full_line.find(':') + 2);
-    if (e == Engine::Rtx) return "Pixel Flow engine: TensorRT for RTX " + rtx_version;
-    return "Pixel Flow engine: none (download TensorRT for RTX in Settings > Upscaling)";
+
+FolderKind classify_trt_folder(const std::string& picked, std::string& dir) {
+    std::error_code ec;
+    const fs::path p = fs::u8path(picked);
+    for (const fs::path& d : {p, p / "bin"})
+        if (fs::exists(d / TRT_DLL, ec)) return dir = d.u8string(), FolderKind::Full;
+    for (int m : rtx_minors())
+        for (const fs::path& d : {p, p / "bin"})
+            if (fs::exists(d / rtx_dll_name(m), ec) && fs::exists(d / rtx_parser_name(m), ec))
+                return dir = d.u8string(), FolderKind::Rtx;
+    return FolderKind::None;
 }
 
 int trt_loader_selftest() {
     int fails = 0;
-#define check(cond) \
-    if (!(cond)) printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond), fails++
 
-    check(tensorrt_candidates("D:/my trt", "C:/a", "C:/b") == (std::vector<std::string>{"D:/my trt", "C:/a", "C:/b"}));
-    check(tensorrt_candidates("", "C:/a", "C:/b") == (std::vector<std::string>{"C:/a", "C:/b"}));
-    check(trt_line(TrtFrom::AddOn, "11.5.0", "") == "TensorRT: 11.5.0 (add-on)");
-    check(trt_line(TrtFrom::UserFolder, "11.7.1", "") == "TensorRT: 11.7.1 (your folder)");
-    check(trt_line(TrtFrom::None, "", "not installed") ==
-          "TensorRT: not installed (Pixel Flow needs the TensorRT add-on)");
-    std::string about = about_text("build 7 (abc1234)", "", {"TensorRT: 11.5.0 (add-on)", "NVIDIA driver: CUDA 13.5"});
-    check(about.find("TensorRT: 11.5.0 (add-on)\nNVIDIA driver: CUDA 13.5") != std::string::npos);
-    Settings s;
-    s.trt_folder = "C:/Users/Zo\xc3\xab/op-zo\xc3\xab/TensorRT-11.7";
-    check(settings_parse(settings_format(s)).trt_folder == s.trt_folder);
-    check(settings_parse("trt_folder=a\nb\n").trt_folder == "a");
-    check(!user_data_dir().empty() && addon_dir().find(user_data_dir()) == 0);
+    EngineProbe p;
+    p.trt_from = TrtFrom::AddOn, p.trt_version = "11.5.0", p.engine = Engine::Full;
+    check(p.trt_line() == "TensorRT: 11.5.0 (add-on)" && p.engine_line() == "Pixel Flow engine: TensorRT 11.5.0 (add-on)");
+    p.trt_from = TrtFrom::UserFolder, p.trt_version = "11.7.1";
+    check(p.trt_line() == "TensorRT: 11.7.1 (your folder)");
+    p = {};
+    p.trt_why = "not installed", p.engine = Engine::Rtx, p.rtx_version = "1.7.1";
+    check(p.trt_line() == "TensorRT: not installed (Pixel Flow needs the TensorRT add-on)" &&
+          p.engine_line() == "Pixel Flow engine: TensorRT for RTX 1.7.1");
+    p.engine = Engine::None;
+    check(p.engine_line() == "Pixel Flow engine: none (download TensorRT for RTX in Settings > Upscaling)");
 
     // the engine: the full TensorRT when it's there (faster), else TensorRT for RTX
     check(choose_engine(true, true) == Engine::Full && choose_engine(false, true) == Engine::Rtx);
     check(choose_engine(true, false) == Engine::Full && choose_engine(false, false) == Engine::None);
-    check(engine_line(Engine::Full, "TensorRT: 11.5.0 (add-on)", "", "") == "Pixel Flow engine: TensorRT 11.5.0 (add-on)");
-    check(engine_line(Engine::Rtx, "TensorRT: not installed", "1.7.1", "") ==
-          "Pixel Flow engine: TensorRT for RTX 1.7.1");
-    check(engine_line(Engine::None, "TensorRT: not installed", "", "not installed") ==
-          "Pixel Flow engine: none (download TensorRT for RTX in Settings > Upscaling)");
     check(rtx_dll_name(8) == "tensorrt_rtx_1_8.dll" && rtx_parser_name(7) == "tensorrt_onnxparser_rtx_1_7.dll");
     // an engine plan is only ever read by the engine (and version) that built it
     const std::string full = engine_cache_name("D:/m/vsr.onnx", 1920, 1080, Engine::Full, -1),
@@ -293,13 +256,28 @@ int trt_loader_selftest() {
 #ifdef _WIN32
     check(rtx_minors().size() >= 1);  // the build machine has an SDK: the release must carry TensorRT for RTX
 #endif
+    {  // a picked folder: the full TensorRT (in it or its bin\) goes first; TensorRT for RTX needs its parser too
+        const fs::path f = fs::temp_directory_path() / "op-classify";
+        std::error_code ec;
+        fs::remove_all(f, ec);
+        fs::create_directories(f / "full" / "bin"), fs::create_directories(f / "rtx"), fs::create_directories(f / "half");
+        std::ofstream(f / "full" / "bin" / TRT_DLL) << "x";
+        std::string dir;
+        check(classify_trt_folder((f / "full").u8string(), dir) == FolderKind::Full && fs::path(dir) == f / "full" / "bin");
+        if (!rtx_minors().empty()) {
+            const int m = rtx_minors()[0];
+            std::ofstream(f / "rtx" / rtx_dll_name(m)) << "x", std::ofstream(f / "rtx" / rtx_parser_name(m)) << "x";
+            std::ofstream(f / "half" / rtx_dll_name(m)) << "x";
+            check(classify_trt_folder((f / "rtx").u8string(), dir) == FolderKind::Rtx && fs::path(dir) == f / "rtx");
+        }
+        check(classify_trt_folder((f / "half").u8string(), dir) == FolderKind::None);
+        fs::remove_all(f, ec);
+    }
     {  // nothing installed (a temp data folder): not loaded, and says why
-        _putenv_s("XDG_DATA_HOME", (fs::temp_directory_path() / "op-rtx-none").string().c_str());
+        ScopedEnv data_home("XDG_DATA_HOME", (fs::temp_directory_path() / "op-rtx-none").string());
         std::string ver, why;
         int minor = -1;
         check(!load_trt_rtx("", ver, minor, why) && !why.empty() && minor == -1);
-        _putenv_s("XDG_DATA_HOME", "");
     }
-#undef check
     return fails ? 1 : 0;
 }
