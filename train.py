@@ -3,7 +3,9 @@
     python train.py                 # videos from ./videos (subfolders included)
     python train.py ~/Movies        # or any other folder
 """
-import argparse, copy, json, math, random, signal, subprocess, time
+import argparse, copy, json, math, os, random, signal, subprocess, time
+
+STARTED = time.time()  # before torch's import and CUDA's start-up: a Stop pressed during them counts
 from pathlib import Path
 
 import numpy as np
@@ -244,9 +246,15 @@ def validation_set(clips, s, path):
         held = random.Random(1234).sample(names, min(VAL_VIDEOS, len(names) - 1))  # keep one to train on
         vc = copy.copy(clips)
         vc.videos = [v for v in clips.videos if rel(v[0]) in held] or clips.videos  # a single video: share it
-        lr, hr = make_val(vc, s)
+        try:
+            lr, hr = make_val(vc, s)
+        except RuntimeError:  # the held-out videos won't decode (a cut-off download): take clips from all instead
+            held, vc.videos = [], clips.videos
+            lr, hr = make_val(vc, s)
         v = {"lr": lr, "hr": hr, "held": held, "frames": clips.frames, "crop": clips.crop, "scale": s}
-        torch.save(v, path)
+        tmp = path.with_name(path.name + ".tmp")  # whole or not at all: a half-written set would fail every start
+        torch.save(v, tmp)
+        os.replace(tmp, path)
         print(f"validation set saved to {path}, from held-out videos {held or '(none: only one video)'}")
     else:
         v = torch.load(path)
@@ -254,6 +262,9 @@ def validation_set(clips, s, path):
             raise SystemExit(f"{path} was made for --frames {v['frames']} --crop {v['crop']} and scale {v['scale']}: "
                              "use those, or delete it for a new validation set (scores then stop comparing)")
     clips.videos = [x for x in clips.videos if rel(x[0]) not in v["held"]]
+    if not clips.videos:
+        raise SystemExit(f"only the videos held out for validation are left: add more, or delete {path.name} "
+                         "to make a new validation set")
     return v["lr"], v["hr"], made
 
 
@@ -408,7 +419,8 @@ def main():
             raise SystemExit(f"{a.teacher} upscales {teacher.scale}x, this model {s}x")
     # before the slow setup (probing every video, the validation set): a Stop meanwhile must still count
     stop_file = status_file().with_name("training.stop")
-    stop_file.unlink(missing_ok=True)  # one left from an earlier run must not stop this one
+    if stop_file.exists() and stop_file.stat().st_mtime < STARTED:  # one left by an earlier run must not stop this one
+        stop_file.unlink(missing_ok=True)
     clips = Clips(a.videos, a.frames, a.crop)
     out = Path(a.out)
     val_lr, val_hr, new_set = validation_set(clips, s, out.with_suffix(".val.pt"))

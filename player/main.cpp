@@ -276,7 +276,13 @@ int main(int argc, char** argv) {
     load_theme(assets_dir() + "/fonts");   // missing fonts: one line on stderr, default font
     {  // scope: tear everything down before SDL_Quit
         Display disp;
-        if (!disp.init(win)) return 1;
+        auto fail = [&](const std::string& why) {
+            fprintf(stderr, "%s\n", why.c_str());
+            if (!stats) SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Open Player", why.c_str(), nullptr);
+            return 1;
+        };
+        if (!disp.init(win)) return fail("Open Player can't use this computer's graphics (Vulkan): see the log");
+        if (!disp.init_drawing()) return fail("display: can't set up drawing");
         bool ui = ImGui_ImplSDL3_InitForVulkan(win) && disp.init_imgui();
         if (!ui) fprintf(stderr, "display: on-screen controls unavailable\n");
         cudaSetDevice(disp.cuda_device());
@@ -284,7 +290,8 @@ int main(int argc, char** argv) {
         cudaStreamCreate(&st);
 
         Media media;
-        if (!media.open(path, disp.cuda_device(), !cpu_decode)) return 1;
+        if (!media.open(path, disp.cuda_device(), !cpu_decode))
+            return fail("Can't play " + std::filesystem::u8path(path).filename().u8string() + ": not a video Open Player can open");
         media.set_paused(true);  // nothing plays while the upscalers get ready (a TensorRT engine build takes a minute)
         int w = media.width(), h = media.height();
         int screen_w = 0, screen_h = 0;
@@ -318,7 +325,7 @@ int main(int argc, char** argv) {
         Upscalers ups;
         if (!ups.open(w, h, screen_w, screen_h, model, probe, vsr_on, want_rtx, st,
                       cfg.upscaler != Upscaler::Off ? cfg.upscaler : saved.upscaler))
-            return fprintf(stderr, "VSR: out of GPU memory\n"), 1;
+            return fail("Not enough graphics memory to upscale this video");
         const int s = ups.s, nw = ups.nw, nh = ups.nh;
 #ifdef HAVE_RTX_VSR
         Collector col;
@@ -331,7 +338,7 @@ int main(int argc, char** argv) {
 #else
         if (collect_dir) fprintf(stderr, "collect: needs NVIDIA RTX VSR, which this build doesn't have\n");
 #endif
-        if (!disp.alloc(std::max(w, nw * s), std::max(h, nh * s))) return fprintf(stderr, "display: out of GPU memory\n"), 1;
+        if (!disp.alloc(std::max(w, nw * s), std::max(h, nh * s))) return fail("Not enough graphics memory to show this video");
 
         const double dur = media.duration();
         bool running = true, paused = false, reset = true, step = false, size_warned = false;
@@ -431,7 +438,7 @@ int main(int argc, char** argv) {
             if (!ups.worth_it) return false;
             const std::string why = ups.set(u);  // the chosen upscaler can't run here: say why, keep what can
             reset = true, step |= paused, drop_ahead();  // paused: show the change now
-            if (paused && media.finished()) seek(pos);   // at the end no frame is queued: decode the last one again
+            if (paused) seek(pos);  // the frame on screen is gone from the queue: decode it again, not the next one
             post(ICON_SPARKLES, !why.empty() ? why
                                 : !ups.on    ? std::string("VSR off")
                                              : (ups.rtx ? "NVIDIA RTX, " : "Pixel Flow, ") + std::to_string(s) + "x",
@@ -440,10 +447,11 @@ int main(int argc, char** argv) {
         };
         auto toggle_vsr = [&] { set_upscaler(ups.on ? Upscaler::Off : ups.chosen); };  // V, the badge: not saved
         double seek_to = NAN;  // a key seek whose frame isn't shown yet: the next key seek builds on it
+        double last_frame_at = 0;  // when a frame was last shown
         auto key_seek = [&](double dt) {  // the seek bar shows its own position, so only keys post a notice
             double t = std::fmax(0, (std::isnan(seek_to) ? pos : seek_to) + dt);
-            seek_to = t;
             if (dur > 0) t = std::fmin(t, dur);
+            seek_to = t;
             seek(t);
             post(dt > 0 ? ICON_FORWARD_5 : ICON_BACKWARD_5, seek_notice_text(dt, t, dur));
         };
@@ -565,13 +573,6 @@ int main(int argc, char** argv) {
                 nullptr, win, nullptr, false);
         };
         SDL_SetWindowTitle(win, std::filesystem::path(path).filename().string().c_str());
-        if (start_at >= 0) seek(start_position(start_at, dur));  // reopened after a settings change
-        else if (cfg.remember_position) {  // where you left off last time
-            double t = resume_point(load_positions(positions_file()), video_path, dur);
-            if (t >= 0) seek(t), post(ICON_CLOCK, "Resumed at " + clock_text(t), -1, 2);
-        }
-        if (start_paused) set_paused(true), step = true;         // ... while paused: show that frame, stay paused
-        else media.set_paused(false), wall_t0 = SDL_GetTicksNS();  // ready: play from the start, not from mid-setup
 
         // the settings card (S, the gear, the menu); OPEN_PLAYER_SHOW_SETTINGS=1 opens it at start (timing tests)
         bool settings_open = getenv("OPEN_PLAYER_SHOW_SETTINGS") != nullptr;
@@ -610,6 +611,14 @@ int main(int argc, char** argv) {
             post(ICON_BADGE_CC, cap_track >= 0 ? "Captions: " + cap_tracks[cap_track].name : std::string("Captions off"), -1, 2);
         };
         apply_captions(-1);
+        // after the captions: setting them up seeks to the frame shown (none yet), which would undo this
+        if (start_at >= 0) seek(start_position(start_at, dur));  // reopened after a settings change
+        else if (cfg.remember_position) {  // where you left off last time
+            double t = resume_point(load_positions(positions_file()), video_path, dur);
+            if (t >= 0) seek(t), post(ICON_CLOCK, "Resumed at " + clock_text(t), -1, 2);
+        }
+        if (start_paused) set_paused(true), step = true;         // ... while paused: show that frame, stay paused
+        else media.set_paused(false), wall_t0 = SDL_GetTicksNS();  // ready: play from the start, not from mid-setup
 
         auto toggle_settings = [&] {
             settings_open = !settings_open, dirty = true;
@@ -770,13 +779,14 @@ int main(int argc, char** argv) {
                 Prepared& p = ahead.front();
                 cudaEventSynchronize(p.ev[2]);  // usually long done: the GPU had up to a frame's time
                 shown = p.out, sw = p.w, sh = p.h, pos = p.pts, step = false, dirty = fresh = true, seek_to = NAN;
+                last_frame_at = now();
                 frames_shown++, diag.shown++;
                 diag.convert.add(gpu_ms(p.ev[0], p.ev[1]));
                 if (p.vsr) diag.vsr.add(gpu_ms(p.ev[1], p.ev[2]));
                 diag.late.add((clock() - p.pts) * 1000);
                 release(p);
                 ahead.pop_front();
-            } else if (!paused && ahead.empty() && media.finished()) {
+            } else if (!paused && ahead.empty() && media.finished() && media.audio_buffered() < 0.05) {
                 set_paused(true);  // stay on the last frame, like a normal player
             }
 
@@ -842,7 +852,7 @@ int main(int argc, char** argv) {
                 diag.ui_vtx.add(ImGui::GetDrawData()->TotalVtxCount);
                 for (const UiAction& a : acts) switch (a.kind) {
                     case UiAction::TogglePause: toggle_pause(); break;
-                    case UiAction::Seek: seek(a.value); break;
+                    case UiAction::Seek: seek_to = NAN, seek(a.value); break;
                     case UiAction::SetVolume: set_volume((float)a.value); break;
                     case UiAction::ToggleVsr: toggle_vsr(); break;
                     case UiAction::ToggleFullscreen: toggle_fullscreen(); break;
@@ -940,7 +950,9 @@ int main(int argc, char** argv) {
                 last_vis = vis, ui_redraw = std::max(ui_redraw - 1, 0);
                 // while playing, the UI rides along with the next video frame: a redraw of its own would take a
                 // vsync slot from the video
-                if (paused && ui_dirty) dirty = true;
+                const bool no_frames = now() - last_frame_at > 0.1;  // the video ended before the audio, or has none
+                if ((paused || no_frames) && ui_dirty) dirty = true;
+                if (!paused && no_frames && frames_shown) pos = dur > 0 ? std::fmin(clock(), dur) : clock();
             }
             bool drawn = false;
             if (shown && dirty) {

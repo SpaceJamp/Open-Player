@@ -235,11 +235,11 @@ std::vector<Cue> read_sidecar(const std::string& srt_path) {
     std::vector<Cue> out;
     Cue cur;
     bool in_cue = false;
-    auto done = [&] {
+    auto done = [&](bool before_timing = false) {
         // no blank line before the next cue: its index number ended up as this cue's last line
         size_t nl = cur.text.rfind('\n');
         const std::string last = cur.text.substr(nl == std::string::npos ? 0 : nl + 1);
-        if (!last.empty() && last.find_first_not_of("0123456789 ") == std::string::npos)
+        if (before_timing && !last.empty() && last.find_first_not_of("0123456789 ") == std::string::npos)
             cur.text.erase(nl == std::string::npos ? 0 : nl);
         if (in_cue && out.size() < MAX_CUES) cur.text = clean_text(cur.text), out.push_back(cur);
         cur = Cue(), in_cue = false;
@@ -252,7 +252,7 @@ std::vector<Cue> read_sidecar(const std::string& srt_path) {
         if (!line.empty() && line.back() == '\r') line.pop_back();
         size_t arrow = line.find("-->");
         if (arrow != std::string::npos) {  // "00:00:01,000 --> 00:00:02,500": a new cue
-            done();
+            done(true);
             cur.start = srt_time(line.c_str()), cur.end = srt_time(line.c_str() + arrow + 3 + strspn(line.c_str() + arrow + 3, " "));
             in_cue = cur.start >= 0;
         } else if (line.empty()) done();
@@ -412,6 +412,11 @@ int captions_selftest() {
     }
     check(read_sidecar((d / "big.srt").u8string()).size() == MAX_CUES);
     check(read_sidecar((d / "missing.srt").u8string()).empty());
+    // a line that is only a number is dialogue ("1984"); a number right before a timing line is the next cue's index
+    std::ofstream(d / "num.srt", std::ios::binary) << "1\n00:00:01,000 --> 00:00:02,000\nIn\n1984\n\n"
+                                                      "2\n00:00:03,000 --> 00:00:04,000\nA\n3\n00:00:05,000 --> 00:00:06,000\nB\n";
+    const auto num = read_sidecar((d / "num.srt").u8string());
+    check(num.size() == 3 && num[0].text == "In\n1984" && num[1].text == "A" && num[2].text == "B");
     check(picture_ok(1920, 200) && !picture_ok(0, 10) && !picture_ok(5000, 10) && !picture_ok(10, 16000));
 
     std::ofstream(d / "utf8.srt", std::ios::binary) << "1\n00:00:01,000 --> 00:00:02,500\n<i>Hello</i>\n\n";

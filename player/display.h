@@ -21,7 +21,8 @@ public:
     double last_copy_ms = 0, last_map_ms = 0, last_present_ms = 0;
     bool alloc(int max_w, int max_h);  // frame buffer for images up to max_w x max_h
     uint8_t* begin_frame();            // waits until the GPU is done with the previous frame; write RGBA8 here
-    bool init_imgui();  // after init(); false if the UI can't be drawn (the player then runs without it)
+    bool init_drawing();  // after init: what draws the frame (and the UI); false: the player can't show video
+    bool init_imgui();    // after init_drawing; false if the UI can't be drawn (the player then runs without it)
     // Shows the w x h image written since begin_frame() (new_frame), or the previous image again with a fresh UI
     // on top (!new_frame). False if nothing could be shown (e.g. minimized).
     bool present(int w, int h, cudaStream_t s, bool new_frame);
@@ -46,7 +47,17 @@ private:
     std::vector<VkImageView> views_;          // UI only: one per swapchain image
     std::vector<VkFramebuffer> framebuffers_;  // UI only
     VkFormat format_ = VK_FORMAT_UNDEFINED;
-    VkRenderPass ui_pass_ = VK_NULL_HANDLE;    // set once ImGui is ready
+    VkRenderPass pass_ = VK_NULL_HANDLE;  // draws the frame, then the UI over it, into a swapchain image
+    bool imgui_ = false;                  // ImGui draws in pass_
+    // the frame fitted to the window by scale.frag: its image view, sampler, descriptor and pipeline
+    VkImageView img_view_ = VK_NULL_HANDLE;
+    VkSampler sampler_ = VK_NULL_HANDLE;
+    VkDescriptorSetLayout set_layout_ = VK_NULL_HANDLE;
+    VkDescriptorPool desc_pool_ = VK_NULL_HANDLE;
+    VkDescriptorSet set_ = VK_NULL_HANDLE;
+    VkPipelineLayout pipe_layout_ = VK_NULL_HANDLE;
+    VkPipeline pipe_ = VK_NULL_HANDLE;
+    int img_w_ = 0, img_h_ = 0;  // img_'s size (alloc's): the largest frame it holds
     std::vector<VkSemaphore> done_;  // one per swapchain image: rendering finished, safe to present
     VkSemaphore acquired_ = VK_NULL_HANDLE;
     VkFence fence_ = VK_NULL_HANDLE;
@@ -66,3 +77,4 @@ private:
     int cuda_device_ = 0;
     char gpu_name_[VK_MAX_PHYSICAL_DEVICE_NAME_SIZE] = "";
 };
+int display_selftest();  // part of --uitest; 0 on pass

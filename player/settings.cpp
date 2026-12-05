@@ -98,7 +98,7 @@ Settings load_settings(const std::string& file) {
 bool save_settings(const std::string& file, const Settings& s) {
     std::error_code ec;
     std::filesystem::create_directories(std::filesystem::path(file).parent_path(), ec);  // first run: no folder yet
-    std::string tmp = file + ".tmp";
+    std::string tmp = file + "." + std::to_string(std::random_device{}()) + ".tmp";  // another player may be saving too
     {
         std::ofstream f(tmp, std::ios::binary);
         f << settings_format(s);
