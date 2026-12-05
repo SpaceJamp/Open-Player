@@ -102,5 +102,5 @@ $answer = Read-Host "Publish GitHub release v$build with these 3 files? Type yes
 if ($answer -ne "yes") { Write-Host "not published"; return }
 # notes go through a file: Windows PowerShell mangles quotes inside arguments to native programs
 $notesFile = Join-Path $out "notes.md"
-Set-Content $notesFile $(if ($Notes) { $Notes } else { "Open Player build $build" }) -Encoding utf8
+[IO.File]::WriteAllText($notesFile, $(if ($Notes) { $Notes } else { "Open Player build $build" }))  # UTF-8 without a BOM: GitHub keeps one in the text
 gh release create "v$build" --target (git rev-parse HEAD) "$out\$file" "$out\update.json" "$out\update.json.sig" --title "Open Player build $build" --notes-file $notesFile
