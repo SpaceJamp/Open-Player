@@ -284,6 +284,15 @@ they run offscreen and silent.
   new pin; a new Training add-on set must pass `tests/train_check.py` on its own Python, then raise
   `TRAINING_ADDON_VERSION`.
 
+## AI use
+
+Open Player is built with heavy use of AI. Most of its code, tests and documentation were written by Claude
+(Anthropic's AI model) in Claude Code, directed by the maintainer, who decides what gets built, tests each build on
+real hardware and approves what gets merged and released.
+
+The player itself uses no AI service: playing, upscaling and training all run on your own computer. Pixel Flow is a
+neural network, but you train it yourself, on your own videos; none is shipped with the player.
+
 ## License
 
 Open Player is licensed under the [GNU Affero General Public License v3.0](LICENSE), with an
