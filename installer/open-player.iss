@@ -66,24 +66,31 @@ Type: filesandordirs; Name: "{app}\training\__pycache__"
 Name: "{autoprograms}\Open Player"; Filename: "{app}\open-player.exe"
 Name: "{autodesktop}\Open Player"; Filename: "{app}\open-player.exe"; Tasks: desktopicon
 
+; The video types Open Player offers to open: listed once, for "Open with" and for Settings > Default apps
+#dim Ext[7] {".mp4", ".mkv", ".webm", ".mov", ".avi", ".m4v", ".ts"}
+#define i
+
+#sub ExtEntries
+Root: HKA; Subkey: "Software\Classes\Applications\open-player.exe\SupportedTypes"; ValueType: string; ValueName: "{#Ext[i]}"; ValueData: ""; Tasks: openwith
+; an empty string value (not ValueType: none, which writes no value at all) puts it in each type's Open with menu
+Root: HKA; Subkey: "Software\Classes\{#Ext[i]}\OpenWithProgids"; ValueType: string; ValueName: "Applications\open-player.exe"; ValueData: ""; Flags: uninsdeletevalue; Tasks: openwith
+Root: HKA; Subkey: "Software\Classes\{#Ext[i]}\OpenWithProgids"; ValueType: string; ValueName: "OpenPlayer.Video"; ValueData: ""; Flags: uninsdeletevalue; Tasks: openwith
+Root: HKA; Subkey: "Software\Open Player\Capabilities\FileAssociations"; ValueType: string; ValueName: "{#Ext[i]}"; ValueData: "OpenPlayer.Video"; Tasks: openwith
+#endsub
+
 [Registry]
 Root: HKA; Subkey: "Software\Classes\Applications\open-player.exe"; ValueType: string; ValueName: "FriendlyAppName"; ValueData: "Open Player"; Flags: uninsdeletekey; Tasks: openwith
 Root: HKA; Subkey: "Software\Classes\Applications\open-player.exe\shell\open\command"; ValueType: string; ValueData: """{app}\open-player.exe"" ""%1"""; Tasks: openwith
-Root: HKA; Subkey: "Software\Classes\Applications\open-player.exe\SupportedTypes"; ValueType: string; ValueName: ".mp4"; ValueData: ""; Tasks: openwith
-Root: HKA; Subkey: "Software\Classes\Applications\open-player.exe\SupportedTypes"; ValueType: string; ValueName: ".mkv"; ValueData: ""; Tasks: openwith
-Root: HKA; Subkey: "Software\Classes\Applications\open-player.exe\SupportedTypes"; ValueType: string; ValueName: ".webm"; ValueData: ""; Tasks: openwith
-Root: HKA; Subkey: "Software\Classes\Applications\open-player.exe\SupportedTypes"; ValueType: string; ValueName: ".mov"; ValueData: ""; Tasks: openwith
-Root: HKA; Subkey: "Software\Classes\Applications\open-player.exe\SupportedTypes"; ValueType: string; ValueName: ".avi"; ValueData: ""; Tasks: openwith
-Root: HKA; Subkey: "Software\Classes\Applications\open-player.exe\SupportedTypes"; ValueType: string; ValueName: ".m4v"; ValueData: ""; Tasks: openwith
-Root: HKA; Subkey: "Software\Classes\Applications\open-player.exe\SupportedTypes"; ValueType: string; ValueName: ".ts"; ValueData: ""; Tasks: openwith
-; an empty string value (not ValueType: none, which writes no value at all) puts it in each type's Open with menu
-Root: HKA; Subkey: "Software\Classes\.mp4\OpenWithProgids"; ValueType: string; ValueName: "Applications\open-player.exe"; ValueData: ""; Flags: uninsdeletevalue; Tasks: openwith
-Root: HKA; Subkey: "Software\Classes\.mkv\OpenWithProgids"; ValueType: string; ValueName: "Applications\open-player.exe"; ValueData: ""; Flags: uninsdeletevalue; Tasks: openwith
-Root: HKA; Subkey: "Software\Classes\.webm\OpenWithProgids"; ValueType: string; ValueName: "Applications\open-player.exe"; ValueData: ""; Flags: uninsdeletevalue; Tasks: openwith
-Root: HKA; Subkey: "Software\Classes\.mov\OpenWithProgids"; ValueType: string; ValueName: "Applications\open-player.exe"; ValueData: ""; Flags: uninsdeletevalue; Tasks: openwith
-Root: HKA; Subkey: "Software\Classes\.avi\OpenWithProgids"; ValueType: string; ValueName: "Applications\open-player.exe"; ValueData: ""; Flags: uninsdeletevalue; Tasks: openwith
-Root: HKA; Subkey: "Software\Classes\.m4v\OpenWithProgids"; ValueType: string; ValueName: "Applications\open-player.exe"; ValueData: ""; Flags: uninsdeletevalue; Tasks: openwith
-Root: HKA; Subkey: "Software\Classes\.ts\OpenWithProgids"; ValueType: string; ValueName: "Applications\open-player.exe"; ValueData: ""; Flags: uninsdeletevalue; Tasks: openwith
+; Settings > Default apps lists a program only when it registers its capabilities and a ProgID they point at
+Root: HKA; Subkey: "Software\Classes\OpenPlayer.Video"; ValueType: string; ValueData: "Video (Open Player)"; Flags: uninsdeletekey; Tasks: openwith
+Root: HKA; Subkey: "Software\Classes\OpenPlayer.Video\DefaultIcon"; ValueType: string; ValueData: "{app}\open-player.exe,0"; Tasks: openwith
+Root: HKA; Subkey: "Software\Classes\OpenPlayer.Video\shell\open\command"; ValueType: string; ValueData: """{app}\open-player.exe"" ""%1"""; Tasks: openwith
+Root: HKA; Subkey: "Software\Open Player"; Flags: uninsdeletekey; Tasks: openwith
+Root: HKA; Subkey: "Software\Open Player\Capabilities"; ValueType: string; ValueName: "ApplicationName"; ValueData: "Open Player"; Tasks: openwith
+Root: HKA; Subkey: "Software\Open Player\Capabilities"; ValueType: string; ValueName: "ApplicationDescription"; ValueData: "Plays video, upscaled with NVIDIA RTX VSR or Pixel Flow"; Tasks: openwith
+Root: HKA; Subkey: "Software\Open Player\Capabilities"; ValueType: string; ValueName: "ApplicationIcon"; ValueData: "{app}\open-player.exe,0"; Tasks: openwith
+Root: HKA; Subkey: "Software\RegisteredApplications"; ValueType: string; ValueName: "Open Player"; ValueData: "Software\Open Player\Capabilities"; Flags: uninsdeletevalue; Tasks: openwith
+#for {i = 0; i < DimOf(Ext); i++} ExtEntries
 
 [Run]
 Filename: "{app}\open-player.exe"; Description: "Start Open Player"; Flags: nowait postinstall skipifsilent
