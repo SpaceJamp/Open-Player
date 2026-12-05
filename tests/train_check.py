@@ -219,6 +219,13 @@ if torch.cuda.is_available() and shutil.which("ffmpeg"):  # train.py trains on c
         assert set(live) == set(example), set(live) ^ set(example)
         assert p.returncode == 0 and json.loads(status.read_text())["state"] == "stopped" and not stop.exists()
         assert 100 <= torch.load(f"{d}/stop.pt")["step"] < 100000
+        # Stop pressed while it's still starting (Python, torch, the GPU): it stops at the first step, not 100000 later
+        p = subprocess.Popen(quick + ["--out", f"{d}/early.pt", "--steps", "100000"], stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL)
+        time.sleep(2)
+        stop.write_text("")
+        p.wait(timeout=120)
+        assert json.loads(status.read_text())["state"] == "stopped" and torch.load(f"{d}/early.pt")["step"] < 100
         # --more: another N steps on a finished model, its schedule over the new N only
         r = subprocess.run(quick + ["--out", f"{d}/s.pt", "--resume", f"{d}/s.pt", "--more", "100"],
                            capture_output=True, text=True)
