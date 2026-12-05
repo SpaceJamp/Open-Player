@@ -21,7 +21,7 @@ case " $ID $ID_LIKE " in
   extra=()
   # WSL: Vulkan goes through Mesa's D3D12 driver
   grep -qi microsoft /proc/version && extra+=(vulkan-dzn)
-  sudo pacman -S --needed base-devel cmake cuda sdl3 ffmpeg vulkan-headers vulkan-icd-loader python "${extra[@]}"
+  sudo pacman -S --needed base-devel cmake cuda sdl3 ffmpeg vulkan-headers vulkan-icd-loader shaderc python "${extra[@]}"
   tensorrt_tarball
   ;;
 *" fedora "*)
@@ -30,7 +30,7 @@ case " $ID $ID_LIKE " in
   # Fedora's own ffmpeg-free has no H.264/HEVC decoding; RPM Fusion's full build has those and NVDEC
   sudo dnf install -y "https://mirrors.rpmfusion.org/free/fedora/rpmfusion-free-release-$VERSION_ID.noarch.rpm"
   sudo dnf swap -y ffmpeg-free ffmpeg --allowerasing
-  sudo dnf install -y cuda-toolkit-13-4 gcc-c++ cmake pkgconf SDL3-devel vulkan-loader-devel vulkan-headers \
+  sudo dnf install -y cuda-toolkit-13-4 gcc-c++ cmake pkgconf SDL3-devel vulkan-loader-devel vulkan-headers glslc \
     ffmpeg-devel python3 zstd
   tensorrt_tarball  # NVIDIA packages TensorRT for RHEL, not Fedora
   ;;
@@ -39,11 +39,11 @@ case " $ID $ID_LIKE " in
   wget -q "https://developer.download.nvidia.com/compute/cuda/repos/ubuntu${VERSION_ID//./}/x86_64/cuda-keyring_1.1-1_all.deb"
   sudo dpkg -i cuda-keyring_1.1-1_all.deb
   sudo apt-get update
-  sudo apt-get install -y cuda-toolkit-13-4 tensorrt-dev build-essential cmake pkg-config libsdl3-dev libvulkan-dev \
+  sudo apt-get install -y cuda-toolkit-13-4 tensorrt-dev build-essential cmake pkg-config libsdl3-dev libvulkan-dev glslc \
     mesa-vulkan-drivers libavformat-dev libavcodec-dev libavutil-dev libswresample-dev libswscale-dev ffmpeg python3-venv
   ;;
 *)
-  echo "unsupported distro: $ID. Needed: CUDA 13.4+, TensorRT 10+, SDL3, FFmpeg dev libs, Vulkan headers, CMake"
+  echo "unsupported distro: $ID. Needed: CUDA 13.4+, TensorRT 10+, SDL3, FFmpeg dev libs, Vulkan headers, glslc, CMake"
   exit 1
   ;;
 esac

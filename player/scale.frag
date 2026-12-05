@@ -31,7 +31,7 @@ vec3 catmull_rom(vec2 pos) {  // pos: in source pixels
 }
 
 vec3 area(vec2 pos, vec2 footprint) {  // footprint: source pixels per screen pixel (> 1)
-    ivec2 n = min(ivec2(ceil(footprint)), ivec2(4));
+    ivec2 n = min(ivec2(ceil(footprint - 0.01)), ivec2(4));  // a hair over 1: one tap, not a 2x2 blur
     vec3 sum = vec3(0.0);
     for (int y = 0; y < n.y; y++)
         for (int x = 0; x < n.x; x++) {
@@ -44,5 +44,5 @@ vec3 area(vec2 pos, vec2 footprint) {  // footprint: source pixels per screen pi
 void main() {
     vec2 footprint = p.src_size / p.dst_size;
     vec2 pos = (gl_FragCoord.xy - p.origin) * footprint;  // this screen pixel's centre, in source pixels
-    color = vec4(footprint.x <= 1.0 ? catmull_rom(pos) : area(pos, footprint), 1.0);
+    color = vec4(max(footprint.x, footprint.y) <= 1.0 ? catmull_rom(pos) : area(pos, footprint), 1.0);
 }

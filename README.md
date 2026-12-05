@@ -193,7 +193,7 @@ python3 -m venv ~/vsr-venv && ~/vsr-venv/bin/pip install torch numpy onnx onnxsc
 cmake -B build -S player && cmake --build build -j
 ```
 
-[setup.sh](setup.sh) installs the build tools, FFmpeg, SDL3, Vulkan and CUDA; on Arch and Fedora TensorRT comes from
+[setup.sh](setup.sh) installs the build tools, FFmpeg, SDL3, Vulkan (with the `glslc` shader compiler) and CUDA; on Arch and Fedora TensorRT comes from
 NVIDIA's tarball in `/opt/tensorrt`. On a fresh Arch WSL, first run
 `sudo pacman-key --init && sudo pacman-key --populate archlinux`.
 
