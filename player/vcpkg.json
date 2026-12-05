@@ -10,7 +10,7 @@
     {
       "name": "ffmpeg",
       "default-features": false,
-      "features": ["avcodec", "avformat", "swresample", "swscale", "nvcodec", "dav1d"]
+      "features": ["avcodec", "avformat", "swresample", "swscale", "nvcodec", "dav1d", "zlib"]
     }
   ]
 }

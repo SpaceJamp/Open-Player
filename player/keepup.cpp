@@ -1,5 +1,8 @@
 #include "keepup.h"
 
+#include <algorithm>
+#include <cmath>
+
 #include "check.h"
 
 bool should_fall_back(const KeepUp& k) {
@@ -23,6 +26,12 @@ bool KeepUpMeter::report(double now, int serial, bool judging, int shown, int dr
     if (should_fall_back(k_)) return gave_up_ = true;
     if (k_.window_s >= 10) k_ = {}, ms_ = 0, n_ = 0;  // judged a full window: the next one starts afresh
     return false;
+}
+
+double smooth_clock(double wall, double audio, double dt) {
+    const double err = audio - wall;
+    if (std::fabs(err) > 0.1) return audio;
+    return wall + err * std::min(1.0, dt / 0.5);  // pulled toward the audio over ~0.5 s: its steps average out
 }
 
 int keepup_selftest() {
@@ -51,5 +60,15 @@ int keepup_selftest() {
     for (int t = 12; t < 26; t++) check(!second(seek, t, 1));  // a seek starts afresh, its first 5 s again uncounted
     KeepUpMeter rtx;
     for (int t = 0; t < 30; t++) check(!rtx.report(t, 0, false, 27, 3, 0, 0, 30));  // RTX VSR runs: nothing judged
+
+    // an audio clock that moves in 10 ms steps, read every 1 ms: the smoothed clock advances evenly
+    double c = 0, worst = 0;
+    for (int i = 1; i <= 5000; i++) {
+        double t = i / 1000.0, before = c;
+        c = smooth_clock(c + 0.001, std::floor(t * 100) / 100, 0.001);
+        if (i > 2000) worst = std::fmax(worst, std::fabs(c - before - 0.001));
+    }
+    check(worst < 0.0001);
+    check(smooth_clock(0, 1, 0.001) == 1);  // far off (a seek, a long stall): jump to the audio
     return fails ? 1 : 0;
 }

@@ -20,6 +20,7 @@ PLATEAU_EVALS = 5       # validations in a row without a new best
 OVERFIT_DB = 3.0        # train-crop gain over bilinear minus validation gain
 SPIKE_X = 10.0          # a window's max grad norm vs the median of recent windows' mean grad norm
 WEAK_CLIP_DB = 2.0      # a validation clip's gain this far below the mean of all clips
+EASY_CLIP_DB = 45.0     # bilinear's PSNR on a clip at least this: near-flat (dark scenes, black), never weak content
 FLICKER_MAX = 0.004     # mean |frame change| of output minus ground truth, on a 0..1 scale (about 1/255)
 EDGE_LAG_DB = 12.0      # flat-region PSNR minus edge-region PSNR
 EDGE_THRESH = 0.2       # Sobel magnitude of the ground truth (a one-pixel 0->1 step gives 4) that counts as edge
@@ -121,7 +122,8 @@ def suggest(recs):
         if v.get("train_gain") is not None and v["train_gain"] - v["gain"] > OVERFIT_DB:
             out.append(f"overfitting: train gain exceeds val by {v['train_gain'] - v['gain']:.1f} dB - add data/augmentation")
         mean = statistics.mean(c["gain"] for c in v["clips"])
-        for c in sorted((c for c in v["clips"] if c["gain"] < mean - WEAK_CLIP_DB), key=lambda c: c["gain"])[:2]:
+        weak = (c for c in v["clips"] if c["gain"] < mean - WEAK_CLIP_DB and c.get("psnr", 0) - c["gain"] < EASY_CLIP_DB)
+        for c in sorted(weak, key=lambda c: c["gain"])[:2]:
             out.append(f"weak content: {c['name']} is {mean - c['gain']:.1f} dB below mean - add similar footage")
         if v["flicker"] > FLICKER_MAX:
             out.append(f"flicker: output changes {v['flicker']:.4f} more per frame than the source")

@@ -322,6 +322,9 @@ void CueDecoder::feed(const AVPacket* pkt, std::vector<Cue>& out) {
 
 int captions_selftest() {
     int fails = 0;
+    // MKV subtitle tracks are often stored zlib-compressed (mkvmerge does it to DVD and Blu-ray ones): without zlib,
+    // FFmpeg can't read their packets and every caption is dropped
+    check(strstr(avformat_configuration(), "--enable-zlib") != nullptr);
 
     check(english("eng") && english("en") && english("ENG") && english(nullptr) && english("") && !english("ger"));
     check(track_name("SDH", true, false) == "English (SDH)");

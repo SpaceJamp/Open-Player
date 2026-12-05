@@ -12,6 +12,7 @@ This installation also contains:
 - FFmpeg (avcodec, avformat, avutil, swresample, swscale), LGPL 2.1 or later, built without GPL parts.
   https://ffmpeg.org
 - dav1d, BSD 2-Clause. https://code.videolan.org/videolan/dav1d
+- zlib, zlib License (FFmpeg uses it for compressed tracks in MKV files). https://zlib.net
 - SDL 3, zlib License. https://libsdl.org
 - Dear ImGui, MIT License (built into open-player.exe). https://github.com/ocornut/imgui
 - Inter font, SIL Open Font License 1.1 (assets\fonts\Inter-LICENSE.txt).
