@@ -66,3 +66,4 @@ private:
     int cuda_device_ = 0;
     char gpu_name_[VK_MAX_PHYSICAL_DEVICE_NAME_SIZE] = "";
 };
+int display_selftest();  // part of --uitest; 0 on pass

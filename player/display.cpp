@@ -5,6 +5,8 @@
 
 #include "imgui.h"
 #include "imgui_impl_vulkan.h"
+#include "check.h"
+#include "scale_shaders.h"  // generated: the resampling shaders as SPIR-V (scale.vert, scale.frag)
 
 #include <algorithm>
 #include <cstdio>
@@ -438,4 +440,11 @@ Display::~Display() {
         if (surf_) SDL_Vulkan_DestroySurface(inst_, surf_, nullptr);
         vkDestroyInstance(inst_, nullptr);
     }
+}
+
+int display_selftest() {
+    int fails = 0;
+    check(sizeof SCALE_VERT > 20 && SCALE_VERT[0] == 0x07230203u);  // SPIR-V's magic number
+    check(sizeof SCALE_FRAG > 20 && SCALE_FRAG[0] == 0x07230203u);
+    return fails ? 1 : 0;
 }

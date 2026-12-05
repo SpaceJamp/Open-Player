@@ -19,7 +19,7 @@ if(NOT CMAKE_BUILD_TYPE)
 endif()
 
 find_package(CUDAToolkit REQUIRED)
-find_package(Vulkan REQUIRED)
+find_package(Vulkan REQUIRED COMPONENTS glslc)
 find_package(SDL3 REQUIRED CONFIG)
 add_library(ffmpeg INTERFACE)
 if(WIN32)  # from vcpkg (player/vcpkg.json); Linux uses the system's FFmpeg
@@ -53,6 +53,13 @@ add_custom_target(build_info ALL
           -P ${CMAKE_CURRENT_SOURCE_DIR}/build_info.cmake
   BYPRODUCTS ${CMAKE_CURRENT_BINARY_DIR}/build_info.h)
 add_dependencies(open-player build_info)
+# the resampling shaders, compiled to SPIR-V numbers that scale_shaders.h includes into the executable
+foreach(_stage vert frag)
+  add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/scale.${_stage}.inc
+    COMMAND Vulkan::glslc -mfmt=num -o ${CMAKE_CURRENT_BINARY_DIR}/scale.${_stage}.inc ${CMAKE_CURRENT_SOURCE_DIR}/scale.${_stage}
+    DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/scale.${_stage})
+  target_sources(open-player PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/scale.${_stage}.inc)
+endforeach()
 # TRT_RTX_EACH(X): X(minor) for each TensorRT for RTX SDK this build compiles in (filled in below on Windows)
 set(_rtx_each "")
 # tests/training_status.json, as train.py writes it: training_run's selftest parses exactly that (train_check.py checks
