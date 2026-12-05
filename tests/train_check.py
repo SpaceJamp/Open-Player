@@ -308,6 +308,10 @@ assert has([win(nonfinite=2)], "unstable")
 bad = val(3.0)
 bad["clips"][2] = {"name": "movie.mp4", "gain": 3.0 - td.WEAK_CLIP_DB - 1}
 assert has([bad], "movie.mp4") and has([bad], "weak content")
+# a near-flat clip (dark scene, black frames) bilinear already gets near-perfect: a small loss there isn't weak content
+flat = val(3.0)
+flat["clips"][2] = {"name": "clip 2", "gain": -2.0, "psnr": td.EASY_CLIP_DB + 2}
+assert not has([flat], "weak content"), td.suggest([flat])
 assert has([val(3.0, flicker=td.FLICKER_MAX * 2)], "flicker")
 assert has([val(3.0, edge_db=10.0, flat_db=10.0 + td.EDGE_LAG_DB + 1)], "edges lag")
 
