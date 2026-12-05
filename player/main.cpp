@@ -397,8 +397,10 @@ int main(int argc, char** argv) {
         auto clock = [&] {
             double a = media.has_audio() && !paused ? media.audio_clock() : NAN;
             if (!std::isnan(a)) {
-                wall_base = a, wall_t0 = SDL_GetTicksNS();
-                return a;
+                const Uint64 t = SDL_GetTicksNS();
+                const double dt = (t - wall_t0) / 1e9;
+                wall_base = smooth_clock(wall_base + dt, a, dt), wall_t0 = t;
+                return wall_base;
             }
             return paused ? wall_base : wall_base + (SDL_GetTicksNS() - wall_t0) / 1e9;
         };

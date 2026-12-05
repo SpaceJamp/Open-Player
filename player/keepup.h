@@ -25,4 +25,8 @@ private:
     double from_ = -1, ms_ = 0;  // from_: when this stretch started (a start or a seek)
     bool gave_up_ = false;       // a fall-back (or its notice) never repeats
 };
+// The playback clock: wall time pulled gently toward the audio clock, which only moves when the sound device takes a
+// buffer (~10 ms steps; a frame timed by it lands a refresh early or late on a fast screen, and pans stutter).
+// wall: the clock now by wall time; dt: seconds since the last call. More than 0.1 s apart: the audio's value.
+double smooth_clock(double wall, double audio, double dt);
 int keepup_selftest();  // part of --uitest; 0 on pass
