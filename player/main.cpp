@@ -277,6 +277,7 @@ int main(int argc, char** argv) {
     {  // scope: tear everything down before SDL_Quit
         Display disp;
         if (!disp.init(win)) return 1;
+        if (!disp.init_drawing()) return fprintf(stderr, "display: can't set up drawing\n"), 1;
         bool ui = ImGui_ImplSDL3_InitForVulkan(win) && disp.init_imgui();
         if (!ui) fprintf(stderr, "display: on-screen controls unavailable\n");
         cudaSetDevice(disp.cuda_device());

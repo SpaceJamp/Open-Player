@@ -6,8 +6,13 @@ layout(push_constant) uniform Params {
     vec2 src_size;  // the frame, in pixels
     vec2 dst_size;  // its rectangle on screen, in pixels
     vec2 origin;    // that rectangle's top-left corner on screen
+    vec2 tex_size;  // the image the frame sits in (its top-left corner; the rest may hold an older, bigger frame)
 } p;
 layout(location = 0) out vec4 color;
+
+vec2 uv(vec2 px) {  // a position in source pixels to the image's coordinates, never outside the frame
+    return clamp(px, vec2(0.5), p.src_size - 0.5) / p.tex_size;
+}
 
 vec3 catmull_rom(vec2 pos) {  // pos: in source pixels
     vec2 t1 = floor(pos - 0.5) + 0.5, f = pos - t1;
@@ -16,7 +21,7 @@ vec3 catmull_rom(vec2 pos) {  // pos: in source pixels
     vec2 w2 = f * (0.5 + f * (2.0 - 1.5 * f));
     vec2 w3 = f * f * (-0.5 + 0.5 * f);
     vec2 w12 = w1 + w2;
-    vec2 t0 = (t1 - 1.0) / p.src_size, t3 = (t1 + 2.0) / p.src_size, t12 = (t1 + w2 / w12) / p.src_size;
+    vec2 t0 = uv(t1 - 1.0), t3 = uv(t1 + 2.0), t12 = uv(t1 + w2 / w12);
     vec3 c = texture(src, vec2(t0.x, t0.y)).rgb * w0.x * w0.y + texture(src, vec2(t12.x, t0.y)).rgb * w12.x * w0.y +
              texture(src, vec2(t3.x, t0.y)).rgb * w3.x * w0.y + texture(src, vec2(t0.x, t12.y)).rgb * w0.x * w12.y +
              texture(src, vec2(t12.x, t12.y)).rgb * w12.x * w12.y + texture(src, vec2(t3.x, t12.y)).rgb * w3.x * w12.y +
@@ -31,7 +36,7 @@ vec3 area(vec2 pos, vec2 footprint) {  // footprint: source pixels per screen pi
     for (int y = 0; y < n.y; y++)
         for (int x = 0; x < n.x; x++) {
             vec2 off = ((vec2(x, y) + 0.5) / vec2(n) - 0.5) * footprint;
-            sum += texture(src, (pos + off) / p.src_size).rgb;
+            sum += texture(src, uv(pos + off)).rgb;
         }
     return sum / float(n.x * n.y);
 }
