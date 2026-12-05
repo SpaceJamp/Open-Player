@@ -30,7 +30,9 @@ if (-not $SkipBuild) {
     cmd /c "installer\build-installer.bat"
     if ($LASTEXITCODE) { throw "installer build failed" }
 }
-$ver = & "build-win\open-player.exe" --version
+# both outputs to a file: with either on the console, the windowed player attaches to it and prints there
+cmd /c "build-win\open-player.exe --version > build-win\version.txt 2>&1"
+$ver = (Get-Content "build-win\version.txt" -TotalCount 1)
 if ($ver -notmatch '^Open Player build (\d+) \(([0-9a-f]+)(-modified)?\)$') { throw "no build number in: $ver" }
 $build = [int]$Matches[1]
 if ($Matches[3] -and -not $DryRun) { throw "this build has uncommitted changes: $ver" }
