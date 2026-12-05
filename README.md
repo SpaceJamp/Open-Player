@@ -2,6 +2,12 @@
 
 # Open Player
 
+> [!CAUTION]
+> **Built with heavy use of AI.** Most of Open Player's code, tests and documentation were written by Claude
+> (Anthropic's AI model) in Claude Code, directed by the maintainer, who decides what gets built, tests each build on
+> real hardware and approves what gets merged and released. The player itself uses no AI service: playing, upscaling
+> and training all run on your own computer, and Pixel Flow is a network you train yourself.
+
 A video player for Windows that makes video sharper on NVIDIA graphics cards, with English captions drawn crisply on
 top. It upscales with **NVIDIA RTX Video Super Resolution**, or with **Pixel Flow**: a video super-resolution network
 you train yourself, on your own videos, inside the player.
@@ -283,15 +289,6 @@ they run offscreen and silent.
   `player\training_addon.cpp` (URL, size, SHA-256). A new TensorRT for RTX version needs its SDK for the build and a
   new pin; a new Training add-on set must pass `tests/train_check.py` on its own Python, then raise
   `TRAINING_ADDON_VERSION`.
-
-## AI use
-
-Open Player is built with heavy use of AI. Most of its code, tests and documentation were written by Claude
-(Anthropic's AI model) in Claude Code, directed by the maintainer, who decides what gets built, tests each build on
-real hardware and approves what gets merged and released.
-
-The player itself uses no AI service: playing, upscaling and training all run on your own computer. Pixel Flow is a
-neural network, but you train it yourself, on your own videos; none is shipped with the player.
 
 ## License
 
