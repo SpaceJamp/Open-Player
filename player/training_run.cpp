@@ -34,7 +34,7 @@ static std::wstring wide(const std::string& u8) {
 std::wstring train_command(const std::string& python, const std::string& scripts, const std::string& videos,
                            const std::string& work, StartMode m) {
     const std::string ckpt = (fs::u8path(work) / CHECKPOINT).u8string();
-    std::string cmd = quote_arg(python) + " -u " + quote_arg((fs::u8path(scripts) / "train.py").u8string()) + " " +
+    std::string cmd = quote_arg(python) + " -X utf8 -u " + quote_arg((fs::u8path(scripts) / "train.py").u8string()) + " " +
                       quote_arg(videos) + " --out " + quote_arg(ckpt);
     if (m == StartMode::Resume) cmd += " --resume " + quote_arg(ckpt) + " --more-if-done 100000";
 #ifdef _WIN32
@@ -290,7 +290,10 @@ bool install_model(const std::string& work, const std::string& data_dir, std::st
         if (!fs::exists(w / n[0], ec)) return error = std::string("the export made no ") + n[0], false;
     fs::create_directories(d, ec);
     auto tmp = [&](const char* name) { return fs::path(d / name) += ".tmp"; };
-    auto prev = [&](const char* name) { return d / (std::string("vsr.prev") + fs::path(name).extension().string()); };
+    // the models it replaces are kept, each install's under its own date: one is never lost to the next install
+    std::string stamp = std::to_string((long long)time(nullptr));
+    while (fs::exists(d / ("vsr.prev-" + stamp + ".onnx"), ec)) stamp += "b";
+    auto prev = [&](const char* name) { return d / ("vsr.prev-" + stamp + fs::path(name).extension().string()); };
     auto drop_tmps = [&] {
         for (auto& m : names) fs::remove(tmp(m[1]), ec);
     };
@@ -298,13 +301,13 @@ bool install_model(const std::string& work, const std::string& data_dir, std::st
     for (auto& n : names)
         if (!fs::copy_file(w / n[0], tmp(n[1]), fs::copy_options::overwrite_existing, ec))
             return drop_tmps(), error = "can't copy the model into " + d.u8string(), false;
-    // then per file: the old one to vsr.prev.*, the new one in. A failure undoes the files done so far, so the
+    // then per file: the old one to vsr.prev-<date>.*, the new one in. A failure undoes the files done so far, so the
     // pair is never half new, half old.
     int done = 0;
     for (auto& n : names) {
         std::error_code e1, e2;
         const bool had = fs::exists(d / n[1], e1);
-        if (had) fs::remove(prev(n[1]), e1), fs::rename(d / n[1], prev(n[1]), e1);
+        if (had) fs::rename(d / n[1], prev(n[1]), e1);
         if (!e1) fs::rename(tmp(n[1]), d / n[1], e2);
         if (e1 || e2) {
             if (had && !e1) fs::rename(prev(n[1]), d / n[1], e1);  // this file's old one back
@@ -317,6 +320,9 @@ bool install_model(const std::string& work, const std::string& data_dir, std::st
         }
         done++;
     }
+    // engines built from the old model (a build may have finished after the export wrote its file)
+    for (auto& e : fs::directory_iterator(d, ec))
+        if (e.path().filename().u8string().rfind("vsr.onnx.", 0) == 0) fs::remove(e.path(), ec);
     return true;
 }
 
@@ -332,7 +338,7 @@ bool export_and_install(std::string& error) {
     fs::remove_all(dir, ec);
     fs::create_directories(dir, ec);
     if (!fs::copy_file(best, copy, ec)) return error = "can't copy " + best.u8string(), false;
-    const std::string cmd = quote_arg(training_python()) + " " +
+    const std::string cmd = quote_arg(training_python()) + " -X utf8 " +
                             quote_arg((fs::u8path(training_scripts_dir()) / "export.py").u8string()) + " " +
                             quote_arg(copy.u8string());
     HANDLE h = run_python(wide(cmd), error);
@@ -519,7 +525,7 @@ int training_run_selftest() {
         return out;
     };
     auto w = [](const std::string& s) { return fs::u8path(s).wstring(); };
-    std::vector<std::wstring> base = {w(py), L"-u", w(scripts + "\\train.py"), w(videos), L"--out", w(work + "\\vsr.pt")};
+    std::vector<std::wstring> base = {w(py), L"-X", L"utf8", L"-u", w(scripts + "\\train.py"), w(videos), L"--out", w(work + "\\vsr.pt")};
     check(args(train_command(py, scripts, videos, work, StartMode::New)) == base);
     auto resume = base;
     resume.insert(resume.end(), {L"--resume", w(work + "\\vsr.pt"), L"--more-if-done", L"100000"});
@@ -572,8 +578,20 @@ int training_run_selftest() {
     check(install_model(wk.u8string(), ud.u8string(), err));
     check(slurp(ud / "vsr.onnx") == "ONNX" && slurp(ud / "vsr.ref") == "REF");
     // the model it replaced is kept, never lost (it may be one trained for days)
-    check(slurp(ud / "vsr.prev.onnx") == "old" && slurp(ud / "vsr.prev.ref") == "oldref");
-    check(std::distance(fs::directory_iterator(ud), {}) == 4);  // no .tmp left
+    auto backups = [&](const char* ext) {  // the replaced models' contents, oldest name first
+        std::vector<std::string> v;
+        for (auto& e : fs::directory_iterator(ud))
+            if (e.path().filename().u8string().rfind("vsr.prev-", 0) == 0 && e.path().extension() == ext) v.push_back(slurp(e.path()));
+        return v;
+    };
+    check(backups(".onnx") == std::vector<std::string>{"old"} && backups(".ref") == std::vector<std::string>{"oldref"});
+    // a second install in the same second keeps both earlier models: none is ever lost to the next install
+    std::ofstream(ud / "vsr.onnx.1920x1080.win.engine") << "built from the old model";
+    check(install_model(wk.u8string(), ud.u8string(), err));
+    const auto both = backups(".onnx");
+    check(both.size() == 2 && std::count(both.begin(), both.end(), "old") == 1);
+    check(!fs::exists(ud / "vsr.onnx.1920x1080.win.engine"));  // an engine from a replaced model goes
+    for (auto& e : fs::directory_iterator(ud)) check(e.path().extension() != ".tmp");  // no .tmp left
     // vsr.ref held open without sharing (antivirus, another player): its swap fails after vsr.onnx's, and the
     // pair is put back as it was, never a new .onnx with an old .ref
     std::ofstream(wk / "vsr_best.onnx") << "NEW";

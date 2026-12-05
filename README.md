@@ -92,8 +92,8 @@ Everything happens in Settings > **Training**:
    A full run is 100,000 steps (about 4 hours on an RTX 5080, longer on slower cards). Keep watching videos if you
    like; closing the player doesn't stop training, and the tab picks it up again when you reopen it.
 4. When it finishes, the player turns the best model so far into your Pixel Flow and loads it; choose **Pixel Flow**
-   as the upscaler. **Use this model** does the same at any time. The Pixel Flow it replaces is kept as
-   `vsr.prev.onnx` / `vsr.prev.ref`.
+   as the upscaler. **Use this model** does the same at any time. Every Pixel Flow it replaces is kept, dated:
+   `vsr.prev-<date>.onnx` / `.ref` (rename one back to `vsr.onnx` / `vsr.ref` to use it again).
 
 The other buttons: **Stop** saves and stops (**Start** continues later). **Train more**, after a finished run, adds
 another 100,000 steps with the folder you choose now, for when you've added videos. **Start over** deletes the model

@@ -66,11 +66,16 @@ static int tar_extract(const fs::path& zip, const fs::path& into, const std::vec
     wchar_t sys[MAX_PATH];
     if (!GetSystemDirectoryW(sys, MAX_PATH)) return -1;
     std::wstring exe = std::wstring(sys) + L"\\tar.exe";
-    std::wstring cmd = L"\"" + exe + L"\" -xf \"" + zip.wstring() + L"\" -C \"" + into.wstring() + L"\"";
+    // it reads its arguments in the system code page: a user name outside it (a Cyrillic one on an English Windows) would not survive.
+    // So it runs in the folder to unpack into and gets names relative to it, which are ours and ASCII.
+    std::error_code ec;
+    const fs::path rel = fs::relative(zip, into, ec);
+    std::wstring cmd = L"\"" + exe + L"\" -xf \"" + (ec || rel.empty() ? zip : rel).wstring() + L"\" -C .";
     for (auto& p : patterns) cmd += L" \"" + p + L"\"";
     STARTUPINFOW si{sizeof si};
     PROCESS_INFORMATION pi{};
-    if (!CreateProcessW(exe.c_str(), cmd.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi))
+    if (!CreateProcessW(exe.c_str(), cmd.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr,
+                        into.wstring().c_str(), &si, &pi))
         return -1;
     WaitForSingleObject(pi.hProcess, INFINITE);
     DWORD code = 1;
@@ -186,11 +191,20 @@ bool install_addon(const Addon& a, const std::function<void(uint64_t, uint64_t)>
 #endif
 }
 
-void remove_addon(const Addon& a, bool in_use) {
+// Moves the add-on aside in one step, then deletes it: a rename is refused whole while anything inside is open (in
+// this player or another one), where deleting would take every file that isn't and leave a half add-on.
+static bool delete_whole(const Addon& a) {
     std::error_code ec;
-    // in use: deleting now would take what isn't open and leave a half add-on; mark it instead
-    if (!in_use) fs::remove_all(fs::u8path(a.dir()), ec);
-    if (in_use || ec) std::ofstream(fs::u8path(user_data_dir()) / a.removal_marker) << "remove at next start\n";
+    const fs::path dir = fs::u8path(a.dir()), gone = fs::u8path(a.dir() + ".del");
+    fs::remove_all(gone, ec);  // one left by an earlier delete that couldn't finish
+    if (fs::exists(dir, ec)) fs::rename(dir, gone, ec);
+    if (ec) return false;
+    fs::remove_all(gone, ec);
+    return true;
+}
+
+void remove_addon(const Addon& a, bool in_use) {
+    if (in_use || !delete_whole(a)) std::ofstream(fs::u8path(user_data_dir()) / a.removal_marker) << "remove at next start\n";
 }
 
 void finish_pending_removal(const Addon& a) {
@@ -198,11 +212,9 @@ void finish_pending_removal(const Addon& a) {
     const fs::path marker = fs::u8path(user_data_dir()) / a.removal_marker;
     if (!fs::exists(marker, ec)) return;
     for (int i = 0; i < 30; i++) {  // a reopen starts this process before the old one has let go of the files
-        fs::remove_all(fs::u8path(a.dir()), ec);
-        if (!ec) break;
+        if (delete_whole(a)) return (void)fs::remove(marker, ec);
         std::this_thread::sleep_for(std::chrono::milliseconds(100));
     }
-    if (!ec) fs::remove(marker, ec);
 }
 
 // --- tests ---
@@ -312,6 +324,16 @@ int addon_selftest() {
     fs::create_directories(rd);
     remove_addon(TRT_RTX_ADDON, false);
     check(!fs::exists(rd));
+    // a file open inside (another player using it): nothing is deleted, the removal waits for the next start
+    fs::create_directories(rd);
+    for (auto& f : TRT_RTX_ADDON.required) std::ofstream(rd / f) << "x";
+    HANDLE open = CreateFileW((rd / TRT_RTX_ADDON.required[0]).wstring().c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
+                              OPEN_EXISTING, 0, nullptr);
+    remove_addon(TRT_RTX_ADDON, false);
+    check(addon_installed(TRT_RTX_ADDON) && fs::exists(fs::u8path(user_data_dir()) / TRT_RTX_ADDON.removal_marker));
+    CloseHandle(open);
+    finish_pending_removal(TRT_RTX_ADDON);
+    check(!fs::exists(rd) && !fs::exists(rd.u8string() + ".del"));
     fs::remove_all(base, ec);
 #endif
     return fails ? 1 : 0;

@@ -22,6 +22,9 @@ if (-not (Test-Path $Key)) { throw "update key not found: $Key" }
 if (-not $DryRun) {
     if (git status --porcelain --untracked-files=no) { throw "uncommitted changes: commit first" }
     if ((git rev-parse --abbrev-ref HEAD) -ne "main") { throw "releases are made from main only" }
+    # the release's tag must name the commit the binary was built from, and that commit must be on GitHub
+    git fetch -q origin main
+    if ((git rev-parse HEAD) -ne (git rev-parse origin/main)) { throw "main isn't the same as GitHub's: push (or pull) first" }
 }
 if (-not $SkipBuild) {
     cmd /c "installer\build-installer.bat"
@@ -35,6 +38,10 @@ if (-not $DryRun -and $Matches[2] -ne (git rev-parse --short HEAD)) { throw "bui
 $file = "OpenPlayer-Setup-$build.exe"
 $installer = Join-Path $root "installer\out\$file"
 if (-not (Test-Path $installer)) { throw "missing $installer" }
+# -SkipBuild: an installer left from an earlier build at the same number (a -modified one, say) must not ship
+if ((Get-Item $installer).LastWriteTime -lt (Get-Item "build-win\open-player.exe").LastWriteTime) {
+    throw "$file is older than build-win\open-player.exe: build the installer again (no -SkipBuild)"
+}
 
 $out = Join-Path $root "installer\out\release-$build"
 New-Item -ItemType Directory -Force $out | Out-Null
@@ -94,4 +101,4 @@ if ($answer -ne "yes") { Write-Host "not published"; return }
 # notes go through a file: Windows PowerShell mangles quotes inside arguments to native programs
 $notesFile = Join-Path $out "notes.md"
 Set-Content $notesFile $(if ($Notes) { $Notes } else { "Open Player build $build" }) -Encoding utf8
-gh release create "v$build" "$out\$file" "$out\update.json" "$out\update.json.sig" --title "Open Player build $build" --notes-file $notesFile
+gh release create "v$build" --target (git rev-parse HEAD) "$out\$file" "$out\update.json" "$out\update.json.sig" --title "Open Player build $build" --notes-file $notesFile
