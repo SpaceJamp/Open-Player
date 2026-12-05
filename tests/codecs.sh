@@ -24,8 +24,8 @@ cases=(
   "HEVC|mp4|-c:v libx265 -pix_fmt yuv420p -x265-params log-level=none|-c:a aac"
   "HEVC 10-bit|mkv|-c:v libx265 -pix_fmt yuv420p10le -x265-params log-level=none|-c:a eac3"
   "HEVC 4:2:2 10-bit|mkv|-c:v libx265 -pix_fmt yuv422p10le -x265-params log-level=none|-c:a ac3 -ac 6"
-  "AV1|webm|-c:v libsvtav1 -pix_fmt yuv420p|-c:a libopus"
-  "AV1 10-bit|mkv|-c:v libsvtav1 -pix_fmt yuv420p10le|-c:a libopus"
+  "AV1|webm|-c:v libaom-av1 -cpu-used 8 -pix_fmt yuv420p|-c:a libopus"
+  "AV1 10-bit|mkv|-c:v libaom-av1 -cpu-used 8 -pix_fmt yuv420p10le|-c:a libopus"
   # NVDEC can't do AV1 4:4:4: the player must notice and switch to the CPU decoder by itself
   "AV1 4:4:4|mkv|-c:v libaom-av1 -cpu-used 8 -pix_fmt yuv444p|-c:a libopus"
   "VP9|webm|-c:v libvpx-vp9 -pix_fmt yuv420p|-c:a libopus"
